@@ -14,6 +14,10 @@ const obstacleStdSecOf=(t:MType)=>t==="half"?80:160;
 // 하프 측정(장애물 3랩)을 선택할 수 있게 켤 학원 코드 (BIAS 앱은 "bias")
 const HALF_ACADEMIES:string[]=["bias"];
 const classRank=(s:string)=>/^[A-Za-z]/.test(s)?0:1;
+// BIAS앱 지점 (2026-12-02). 학생·반·기록에 branch. 기존 데이터는 모두 의정부.
+const BRANCHES=["의정부","안양"] as const;
+type Branch=typeof BRANCHES[number];
+const brOf=(x:any):string=>x?.branch||"의정부";
 const byClassName=(a:string,b:string)=>classRank(a)-classRank(b)||a.localeCompare(b,"ko",{numeric:true});
 
 const PC = {
@@ -43,7 +47,7 @@ function secToMS(s:number){ const v=r1(s); const m=Math.floor(v/60); return { m:
 
 const H:Record<string,string> = { "Content-Type":"application/json", apikey:SUPABASE_KEY, Authorization:`Bearer ${SUPABASE_KEY}` };
 const SAFE_COLS:Record<string,string>={
-  students:"id,created_at,name,status,class_name,source,academy_code",
+  students:"id,created_at,name,status,class_name,source,academy_code,branch",
   academies:"id,code,name,created_at",
 };
 async function dbGet(t:string,q=""){ const r=await fetch(`${SUPABASE_URL}/rest/v1/${t}?select=${SAFE_COLS[t]||"*"}&${q}`,{headers:{...H,Accept:"application/json"}}); return r.json(); }
@@ -450,7 +454,7 @@ function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,v
     if(voice?.trim())body.coach_voice=voice.trim();
     try{
       const result=await dbPost("records",body);
-      onSaved({...body,id:result?.[0]?.id||Date.now()});
+      onSaved({...body,...(result?.[0]||{}),id:result?.[0]?.id||Date.now()});
       onClose();
     }catch(e:any){
       alert("저장 실패: "+e.message);
@@ -1439,7 +1443,14 @@ export default function App(){
   const [selAcademy,setSelAcademy]=useState("");
   const [extLocFilter,setExtLocFilter]=useState("");
   const [classSearch,setClassSearch]=useState("");
-  const [classes,setClasses]=useState<string[]>([]);
+  const [classRows,setClassRows]=useState<{name:string,branch:string}[]>([]);
+  const [adminBranch,setAdminBranch]=useState<"전체"|Branch>("전체");
+  const classBranch:Branch=adminBranch==="안양"?"안양":"의정부";
+  const classes=classRows.filter(c=>c.branch===classBranch).map(c=>c.name).sort(byClassName);
+  const [moveMode,setMoveMode]=useState(false);
+  const [moveSel,setMoveSel]=useState<string[]>([]);
+  const [signupBranch,setSignupBranch]=useState<""|Branch>("");
+  const [needBranch,setNeedBranch]=useState(false);
   const [dragStudentId,setDragStudentId]=useState<string|null>(null);
   const [dragOverClass,setDragOverClass]=useState<string|null>(null);
   const [classViewStu,setClassViewStu]=useState<string|null>(null);
@@ -1529,17 +1540,18 @@ export default function App(){
       setAllHist(Array.isArray(rows)?rows:[]);
       setAllStudents(Array.isArray(stus)?stus:[]);
       const cls=await dbGet("classes","academy_code=eq.bias&order=created_at.asc");
-      const names:string[]=Array.isArray(cls)?cls.map((c:any)=>c.name):[];
+      const crow:{name:string,branch:string}[]=Array.isArray(cls)?cls.map((c:any)=>({name:c.name,branch:brOf(c)})):[];
+      const names:string[]=crow.filter(c=>c.branch==="의정부").map(c=>c.name);
       try{
         const local:string[]=JSON.parse(localStorage.getItem("bias_classes")||"[]");
         let allOk=true;
         for(const n of local){
           if(names.includes(n))continue;
-          try{ await dbRpc("admin_class_add",{p_code:"",p_pw:loginPw,p_name:n}); names.push(n); }catch{ allOk=false; }
+          try{ await dbRpc("admin_class_add",{p_code:"",p_pw:loginPw,p_name:n,p_branch:"의정부"}); names.push(n); crow.push({name:n,branch:"의정부"}); }catch{ allOk=false; }
         }
         if(allOk)localStorage.removeItem("bias_classes");
       }catch{}
-      setClasses([...names].sort(byClassName));
+      setClassRows(crow);
       setScreen("admin");setLoading(false);return;
     }
     try{
@@ -1552,12 +1564,14 @@ export default function App(){
         }
         if(res.status==="pending"){setLoginErr("승인 대기 중입니다. 원장님께 문의하세요.");setLoading(false);return;}
       } else {
-        const created=await dbRpc("student_signup",{p_name:loginName.trim(),p_pw:loginPw,p_source:"bias"});
+        if(!signupBranch){setNeedBranch(true);setLoading(false);return;}
+        const created=await dbRpc("student_signup",{p_name:loginName.trim(),p_pw:loginPw,p_source:"bias",p_branch:signupBranch});
         if(!created.ok){setLoginErr("이미 사용 중인 이름이에요. 다시 로그인해주세요.");setLoading(false);return;}
-        setLoginErr("✅ 가입 신청이 완료됐습니다. 원장님 승인 후 이용 가능합니다.");
+        setNeedBranch(false);setSignupBranch("");
+        setLoginErr(`✅ ${created.branch||signupBranch}점 가입 신청이 완료됐습니다. 원장님 승인 후 이용 가능합니다.`);
         setLoading(false);return;
       }
-      setUser({name:loginName.trim(),password:loginPw});
+      setUser({name:loginName.trim(),password:loginPw,branch:res.branch||"의정부"});
       const all=await dbGet("records",`student_name=eq.${encodeURIComponent(loginName.trim())}&source=eq.bias&order=created_at.desc`);
       setMyHist(Array.isArray(all)?all:[]);
       setScreen("record");setTab("record");
@@ -1568,12 +1582,13 @@ export default function App(){
   }
 
   async function handleSignupSuggest(){
+    if(!signupBranch){setLoginErr("다니는 지점을 먼저 골라 주세요");return;}
     setLoading(true);setLoginErr("");
     try{
-      const created=await dbRpc("student_signup",{p_name:suggestName,p_pw:loginPw,p_source:"bias"});
+      const created=await dbRpc("student_signup",{p_name:suggestName,p_pw:loginPw,p_source:"bias",p_branch:signupBranch});
       if(!created.ok){setLoginErr("이미 사용 중인 이름이에요. 다른 이름으로 시도해주세요.");setLoading(false);return;}
-      setSuggestName("");
-      setLoginErr(`✅ '${suggestName}'으로 가입 신청 완료. 원장님 승인 후 이용 가능합니다.`);
+      setSuggestName("");setSignupBranch("");
+      setLoginErr(`✅ '${suggestName}'(${created.branch||signupBranch}점)으로 가입 신청 완료. 원장님 승인 후 이용 가능합니다.`);
     }catch(e:any){setLoginErr("오류: "+e.message);}
     setLoading(false);
   }
@@ -1604,7 +1619,7 @@ export default function App(){
     };
     try{
       const result=await dbPost("records",body);
-      const newEntry={...body,id:result?.[0]?.id||Date.now()};
+      const newEntry={...body,...(result?.[0]||{}),id:result?.[0]?.id||Date.now()};
       setMyHist(h=>[newEntry,...h]);
       setSubmitted(newEntry);
     } catch(e:any){
@@ -1627,12 +1642,31 @@ export default function App(){
     setAllHist(prev=>prev.map(r=>r.id===updated.id?updated:r));
   };
 
-  const approvedStudents=allStudents.filter(s=>s.status==="approved"||!s.status).sort((a,b)=>{
+  const inBranch=(x:any)=>adminBranch==="전체"||brOf(x)===adminBranch;
+  const approvedStudents=allStudents.filter(s=>(s.status==="approved"||!s.status)&&inBranch(s)).sort((a,b)=>{
     const la=allHist.filter(r=>r.student_name===a.name).map(r=>r.created_at).sort().pop()||"";
     const lb=allHist.filter(r=>r.student_name===b.name).map(r=>r.created_at).sort().pop()||"";
     return lb.localeCompare(la);
   });
-  const pendingStudents=allStudents.filter(s=>s.status==="pending");
+  const pendingStudents=allStudents.filter(s=>s.status==="pending"&&inBranch(s));
+  const branchHist=adminBranch==="전체"?allHist:allHist.filter(r=>brOf(r)===adminBranch);
+  const setStudentsBranch=async(ids:string[],br:Branch)=>{
+    if(!ids.length)return false;
+    await adm("admin_set_branch",{p_ids:ids,p_branch:br});
+    setAllStudents(prev=>prev.map(s=>ids.includes(s.id)?{...s,branch:br,class_name:brOf(s)===br?s.class_name:null}:s));
+    return true;
+  };
+  const branchPick=(dark:boolean)=>(
+    <div style={{display:"flex",gap:8,marginTop:8}}>
+      {BRANCHES.map(b=>(
+        <button key={b} type="button" onClick={()=>{setSignupBranch(b);setLoginErr("");}}
+          style={{flex:1,padding:"10px 8px",borderRadius:10,fontSize:14,fontWeight:700,cursor:"pointer",
+            border:`1.5px solid ${signupBranch===b?PC.primary:dark?"rgba(255,255,255,0.3)":PC.border}`,
+            background:signupBranch===b?PC.primary:dark?"transparent":PC.white,
+            color:signupBranch===b?PC.white:dark?"#fff":PC.text}}>{signupBranch===b?"✓ ":""}{b}점</button>
+      ))}
+    </div>
+  );
   const stuNames=approvedStudents.map(s=>s.name);
   const activeStu=adminStu||stuNames[0]||"";
 
@@ -1649,16 +1683,21 @@ export default function App(){
             처음 오신 분은 가입 신청 후 <b>원장님 승인</b> 이후 이용 가능해요
           </div>
           <label style={{fontSize:13,color:PC.textSub,marginBottom:4,display:"block",fontWeight:500}}>이름</label>
-          <input style={{...inSt,marginBottom:12}} placeholder="이름 입력" value={loginName} onChange={e=>{setLoginName(e.target.value);setSuggestName("");}}/>
+          <input style={{...inSt,marginBottom:12}} placeholder="이름 입력" value={loginName} onChange={e=>{setLoginName(e.target.value);setSuggestName("");setNeedBranch(false);setSignupBranch("");}}/>
           <label style={{fontSize:13,color:PC.textSub,marginBottom:4,display:"block",fontWeight:500}}>비밀번호</label>
           <input type="password" style={inSt} placeholder="비밀번호 입력" value={loginPw} onChange={e=>setLoginPw(e.target.value)} onKeyDown={e=>e.key==="Enter"&&handleLogin()}/>
+          {needBranch&&<div style={{marginTop:12,padding:"12px",background:PC.primaryLight,borderRadius:10}}>
+            <p style={{fontSize:13,color:PC.text,margin:0,fontWeight:600}}>처음 오셨네요! 다니는 지점을 골라 주세요</p>
+            {branchPick(false)}
+          </div>}
           {loginErr&&<p style={{fontSize:13,color:loginErr.startsWith("✅")?PC.success:PC.danger,marginTop:8,marginBottom:0}}>{loginErr}</p>}
           {suggestName&&<div style={{marginTop:10,padding:"10px 12px",background:"rgba(255,255,255,0.06)",borderRadius:8,border:"1px solid rgba(255,255,255,0.14)"}}>
-            <p style={{fontSize:12,color:"rgba(255,255,255,0.55)",margin:"0 0 8px"}}>혹시 처음 오신 동명이인이신가요?</p>
-            <button onClick={handleSignupSuggest} disabled={loading} style={{fontSize:13,background:"#3b82f6",color:"#fff",border:"none",borderRadius:6,padding:"7px 14px",cursor:"pointer",fontWeight:600}}>'{suggestName}'으로 새로 가입하기</button>
+            <p style={{fontSize:12,color:PC.textSub,margin:"0 0 4px"}}>혹시 처음 오신 동명이인이신가요? 다니는 지점을 고르고 가입해 주세요</p>
+            {branchPick(false)}
+            <button onClick={handleSignupSuggest} disabled={loading||!signupBranch} style={{fontSize:13,background:"#3b82f6",color:"#fff",border:"none",borderRadius:6,padding:"7px 14px",cursor:"pointer",fontWeight:600,marginTop:8,opacity:signupBranch?1:0.45}}>'{suggestName}'으로 새로 가입하기</button>
           </div>}
         </div>
-        <button onClick={handleLogin} disabled={loading} style={{...btnPrimary,marginTop:8}}>{loading?"확인 중...":"로그인 / 가입"}</button>
+        <button onClick={handleLogin} disabled={loading||(needBranch&&!signupBranch)} style={{...btnPrimary,marginTop:8,opacity:needBranch&&!signupBranch?0.5:1}}>{loading?"확인 중...":needBranch?(signupBranch?`${signupBranch}점으로 가입 신청`:"지점을 고르면 가입 신청돼요"):"로그인 / 가입"}</button>
         <p style={{fontSize:12,color:PC.textLight,textAlign:"center",marginTop:16}}>원장님은 마스터 비밀번호로 로그인하세요</p>
         <InstallHint/>
       </div>
@@ -1673,14 +1712,15 @@ export default function App(){
             <LogoBox/>
             <div><div style={{fontSize:15,fontWeight:800,color:PC.text}}>{APP_TITLE}</div><div style={{fontSize:12,color:PC.textSub}}>관리자</div></div>
           </div>
-          <button onClick={()=>{setScreen("login");setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
+          <button onClick={()=>{setScreen("login");setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
         </div>
       </div>
       {/* 관리자 탭 */}
       <div style={{display:"flex",gap:0,padding:"0 1.25rem",borderBottom:`1px solid ${PC.border}`,background:PC.white}}>
         {(["records","classes","external","academy"] as const).map(t=>(
           <button key={t} onClick={async()=>{
-            setAdminTab(t);
+            setAdminTab(t);setMoveMode(false);setMoveSel([]);
+            if(t==="classes"&&adminBranch==="전체")setAdminBranch("의정부");
             if(t==="external"||t==="academy"){setExtStu("");setExtSearch("");setExtLocFilter("");}
             if((t==="external"||t==="academy")&&!extLoaded){
               const [stus,recs,acads]=await Promise.all([
@@ -1702,8 +1742,21 @@ export default function App(){
       <div style={{padding:"1.25rem"}}>
         {/* 통계 */}
         {adminTab!=="external"&&adminTab!=="academy"&&(
+          <div style={{display:"flex",gap:6,marginBottom:10}}>
+            {((adminTab==="classes"?BRANCHES:["전체",...BRANCHES]) as ("전체"|Branch)[]).map(b=>{
+              const n=allStudents.filter(s=>(s.status==="approved"||!s.status)&&(b==="전체"||brOf(s)===b)).length;
+              const pend=allStudents.filter(s=>s.status==="pending"&&(b==="전체"||brOf(s)===b)).length;
+              const on=adminBranch===b;
+              return <button key={b} onClick={()=>{setAdminBranch(b);setAdminStu("");setMoveSel([]);}}
+                style={{flex:1,padding:"9px 6px",borderRadius:10,border:`1.5px solid ${on?PC.primary:PC.border}`,background:on?PC.primary:PC.white,color:on?PC.white:PC.text,fontSize:14,fontWeight:on?700:500,cursor:"pointer"}}>
+                {b==="전체"?"전체":`${b}점`} <span style={{fontSize:12,opacity:0.8}}>{n}</span>
+                {pend>0&&<span style={{marginLeft:4,fontSize:11,fontWeight:700,padding:"1px 6px",borderRadius:10,background:PC.danger,color:PC.white}}>대기 {pend}</span>}</button>;
+            })}
+          </div>
+        )}
+        {adminTab!=="external"&&adminTab!=="academy"&&(
           <div style={{...card,display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
-            <span style={{fontSize:13,color:PC.textSub}}>승인 <b style={{color:PC.text}}>{approvedStudents.length}명</b> · 기록 <b style={{color:PC.text}}>{allHist.length}개</b></span>
+            <span style={{fontSize:13,color:PC.textSub}}>승인 <b style={{color:PC.text}}>{approvedStudents.length}명</b> · 기록 <b style={{color:PC.text}}>{branchHist.length}개</b></span>
             {pendingStudents.length>0&&<span style={{background:PC.danger,color:PC.white,borderRadius:20,padding:"3px 10px",fontSize:12,fontWeight:700}}>대기 {pendingStudents.length}명</span>}
           </div>
         )}
@@ -1804,11 +1857,11 @@ export default function App(){
             <div>
               <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:14,flexWrap:"wrap"}}>
                 <button onClick={()=>{
-                  const name=prompt("새 반 이름을 입력하세요:");
+                  const name=prompt(`${classBranch}점에 새 반 이름을 입력하세요:`);
                   if(!name||!name.trim())return;
                   const nm=name.trim();
                   if(classes.includes(nm)){alert("이미 있는 반 이름입니다.");return;}
-                  adm("admin_class_add",{p_name:nm}).then((ok:boolean)=>{if(ok)setClasses(prev=>[...prev,nm].sort(byClassName));else alert("이미 있는 반 이름입니다.");}).catch((e:any)=>alert("반 추가 실패: "+e.message));
+                  adm("admin_class_add",{p_name:nm,p_branch:classBranch}).then((ok:boolean)=>{if(ok)setClassRows(prev=>[...prev,{name:nm,branch:classBranch}]);else alert("이미 있는 반 이름입니다.");}).catch((e:any)=>alert("반 추가 실패: "+e.message));
                 }} style={{padding:"7px 16px",borderRadius:20,border:`1.5px solid ${PC.primary}`,background:PC.white,color:PC.primary,fontSize:13,fontWeight:700,cursor:"pointer"}}>+ 반 추가</button>
                 <input
                   type="text"
@@ -1845,15 +1898,15 @@ export default function App(){
                               if(!newName||!newName.trim()||newName.trim()===cls)return;
                               if(classes.includes(newName.trim())){alert("이미 있는 반 이름입니다.");return;}
                               const nn=newName.trim();
-                              adm("admin_class_rename",{p_old:cls,p_new:nn}).then((ok:boolean)=>{
+                              adm("admin_class_rename",{p_old:cls,p_new:nn,p_branch:classBranch}).then((ok:boolean)=>{
                                 if(!ok){alert("반 이름을 바꾸지 못했어요.");return;}
-                                setClasses(prev=>prev.map(c=>c===cls?nn:c).sort(byClassName));
-                                setAllStudents(prev=>prev.map(s=>s.class_name===cls?{...s,class_name:nn}:s));
+                                setClassRows(prev=>prev.map(c=>c.branch===classBranch&&c.name===cls?{...c,name:nn}:c));
+                                setAllStudents(prev=>prev.map(s=>brOf(s)===classBranch&&s.class_name===cls?{...s,class_name:nn}:s));
                               }).catch((e:any)=>alert("반 이름 변경 실패: "+e.message));
                             }} style={{fontSize:11,padding:"2px 6px",borderRadius:6,border:`1px solid ${PC.border}`,background:"none",cursor:"pointer",color:PC.textSub}}>수정</button>
                             {students.length===0&&<button onClick={()=>{
-                              if(!confirm(`"${cls}" 반을 삭제할까요?`))return;
-                              adm("admin_class_delete",{p_name:cls}).then(()=>setClasses(prev=>prev.filter(c=>c!==cls))).catch((e:any)=>alert("반 삭제 실패: "+e.message));
+                              if(!confirm(`${classBranch}점 "${cls}" 반을 삭제할까요?`))return;
+                              adm("admin_class_delete",{p_name:cls,p_branch:classBranch}).then(()=>setClassRows(prev=>prev.filter(c=>!(c.branch===classBranch&&c.name===cls)))).catch((e:any)=>alert("반 삭제 실패: "+e.message));
                             }} style={{fontSize:11,padding:"2px 6px",borderRadius:6,border:`1px solid ${PC.border}`,background:"none",cursor:"pointer",color:PC.danger}}>삭제</button>}
                           </div>
                         )}
@@ -1888,7 +1941,13 @@ export default function App(){
             <div style={{fontWeight:700,fontSize:14,color:PC.danger,marginBottom:10}}>⏳ 승인 대기 중</div>
             {pendingStudents.map((s:any)=>(
               <div key={s.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:`1px solid ${PC.borderLight}`}}>
-                <span style={{fontSize:14,fontWeight:600,color:PC.text}}>{s.name}</span>
+                <span style={{fontSize:14,fontWeight:600,color:PC.text,display:"flex",alignItems:"center",gap:6}}>{s.name}
+                  <button title="눌러서 지점 변경" onClick={async()=>{
+                    const to:Branch=brOf(s)==="안양"?"의정부":"안양";
+                    if(!confirm(`${s.name}님 지점을 ${to}점으로 바꿀까요?`))return;
+                    try{await setStudentsBranch([s.id],to);}catch(e:any){alert("지점 변경 실패: "+e.message);}
+                  }} style={{fontSize:11,padding:"2px 8px",borderRadius:12,border:`1px solid ${PC.border}`,background:brOf(s)==="안양"?"#fef3c7":PC.borderLight,color:PC.textSub,cursor:"pointer",fontWeight:600}}>{brOf(s)}점 ⇄</button>
+                </span>
                 <div style={{display:"flex",gap:6}}>
                   <button onClick={async()=>{
                     await adm("admin_set_status",{p_id:s.id,p_status:"approved"});
@@ -1909,8 +1968,34 @@ export default function App(){
         {adminTab==="records"&&(()=>{
           const filteredStudents=approvedStudents.filter(s=>s.name.includes(adminSearch));
           const activeName=filteredStudents.find(s=>s.name===activeStu)?activeStu:(filteredStudents[0]?.name||"");
+          const doMove=async(to:Branch)=>{
+            const ids=moveSel.filter(id=>allStudents.find(s=>s.id===id&&brOf(s)!==to));
+            if(!ids.length){alert(`선택한 학생이 모두 이미 ${to}점이에요.`);return;}
+            if(!confirm(`${ids.length}명을 ${to}점으로 옮길까요?\n\n· 반은 미배정이 돼요 (${to}점 반에 다시 넣어 주세요)\n· 지금까지의 기록은 원래 지점 기록으로 남아요`))return;
+            try{await setStudentsBranch(ids,to);setMoveSel([]);setMoveMode(false);alert(`${ids.length}명을 ${to}점으로 옮겼어요.`);}
+            catch(e:any){alert("지점 이동 실패: "+e.message);}
+          };
           return(
             <>
+              <div style={{display:"flex",justifyContent:"flex-end",marginBottom:8}}>
+                <button onClick={()=>{setMoveMode(m=>!m);setMoveSel([]);}}
+                  style={{fontSize:13,padding:"6px 12px",borderRadius:20,border:`1.5px solid ${moveMode?PC.danger:PC.border}`,background:PC.white,color:moveMode?PC.danger:PC.textSub,cursor:"pointer",fontWeight:600}}>
+                  {moveMode?"지점 이동 취소":"🔁 지점 이동"}</button>
+              </div>
+              {moveMode&&(
+                <div style={{...card,border:`1.5px solid ${PC.primary}`,marginBottom:10,position:"sticky",top:8,zIndex:5}}>
+                  <div style={{fontSize:13,color:PC.text,marginBottom:8}}>옮길 학생 이름을 눌러 고르세요 · <b>{moveSel.length}명 선택</b>
+                    {filteredStudents.length>0&&<button onClick={()=>setMoveSel(filteredStudents.map(s=>s.id))} style={{marginLeft:8,fontSize:12,border:"none",background:"none",color:PC.primary,cursor:"pointer",padding:0}}>보이는 학생 모두 선택</button>}
+                    {moveSel.length>0&&<button onClick={()=>setMoveSel([])} style={{marginLeft:8,fontSize:12,border:"none",background:"none",color:PC.textSub,cursor:"pointer",padding:0}}>선택 해제</button>}
+                  </div>
+                  <div style={{display:"flex",gap:8}}>
+                    {BRANCHES.map(b=>(
+                      <button key={b} disabled={!moveSel.length} onClick={()=>doMove(b)}
+                        style={{flex:1,padding:"10px",borderRadius:8,border:"none",background:moveSel.length?PC.primary:PC.borderLight,color:moveSel.length?PC.white:PC.textLight,fontSize:14,fontWeight:700,cursor:moveSel.length?"pointer":"default"}}>{b}점으로 이동</button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div style={{position:"relative",marginBottom:8}}>
                 <span style={{position:"absolute",left:12,top:"50%",transform:"translateY(-50%)",fontSize:15,pointerEvents:"none"}}>🔍</span>
                 <input placeholder="이름으로 검색..." value={adminSearch}
@@ -1924,9 +2009,14 @@ export default function App(){
                   <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
                     {filteredStudents.map((s:any)=>(
                       <div key={s.id} style={{display:"flex",alignItems:"center",gap:2}}>
+                        {moveMode?(()=>{const sel=moveSel.includes(s.id);return(
+                          <button onClick={()=>setMoveSel(p=>sel?p.filter(x=>x!==s.id):[...p,s.id])}
+                            style={{padding:"6px 12px",borderRadius:20,border:`1.5px solid ${sel?"#f59e0b":PC.border}`,background:sel?"#fef3c7":PC.white,color:PC.text,fontSize:13,fontWeight:sel?700:400,cursor:"pointer"}}>
+                            {sel?"✓ ":""}{s.name}{adminBranch==="전체"&&<span style={{fontSize:10,marginLeft:4,color:PC.textSub}}>{brOf(s)}</span>}
+                          </button>);})():(<>
                         <button onClick={()=>setAdminStu(s.name)}
                           style={{padding:"6px 12px",borderRadius:20,border:`1.5px solid ${activeName===s.name?PC.primary:PC.border}`,background:activeName===s.name?PC.primary:PC.white,color:activeName===s.name?PC.white:PC.text,fontSize:13,fontWeight:activeName===s.name?700:400,cursor:"pointer"}}>
-                          {s.name}
+                          {s.name}{adminBranch==="전체"&&brOf(s)==="안양"&&<span style={{fontSize:10,marginLeft:4,padding:"1px 5px",borderRadius:8,background:"#fef3c7",color:"#92400e",fontWeight:700}}>안양</span>}
                         </button>
                         <button onClick={async()=>{
                           const newPw=prompt(`${s.name}님의 새 비밀번호를 입력하세요:`);
@@ -1940,14 +2030,15 @@ export default function App(){
                           setAllStudents(prev=>prev.filter(x=>x.id!==s.id));
                           if(adminStu===s.name)setAdminStu("");
                         }} style={{padding:"3px 6px",borderRadius:8,border:"none",background:"none",color:PC.textLight,fontSize:13,cursor:"pointer"}} title="탈퇴">🗑️</button>
+                        </>)}
                       </div>
                     ))}
                   </div>
-                  {activeName&&STOPWATCH_ACADEMIES.includes("bias")&&(
+                  {activeName&&!moveMode&&STOPWATCH_ACADEMIES.includes("bias")&&(
                     <button onClick={()=>setMeasureFor(activeName)} style={{width:"100%",padding:"12px",borderRadius:10,border:"none",background:PC.primary,color:PC.white,fontSize:14,fontWeight:700,cursor:"pointer",marginBottom:10}}>⏱️ {activeName} 측정하기</button>
                   )}
                   {measureFor&&<MeasureModal studentName={measureFor} source="bias" academyCode="bias" withLocation={false} halfEnabled={HALF_ACADEMIES.includes("bias")} voicePw={masterPw} onClose={()=>setMeasureFor(null)} onSaved={rec=>setAllHist(prev=>[rec,...prev])}/>}
-                  {activeName&&<HistoryList records={allHist.filter(h=>h.student_name===activeName)} onUpdate={handleAllHistUpdate} isAdmin={true}/>}
+                  {activeName&&!moveMode&&<HistoryList records={allHist.filter(h=>h.student_name===activeName)} onUpdate={handleAllHistUpdate} isAdmin={true}/>}
                 </>
               }
             </>
@@ -1976,7 +2067,7 @@ export default function App(){
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",paddingTop:"1rem",paddingBottom:"0.5rem"}}>
           <div style={{display:"flex",alignItems:"center",gap:10}}>
             <LogoBox/>
-            <div><div style={{fontSize:15,fontWeight:800,color:PC.text}}>{APP_TITLE}</div><div style={{fontSize:12,color:PC.textSub}}>{user?.name}님</div></div>
+            <div><div style={{fontSize:15,fontWeight:800,color:PC.text}}>{APP_TITLE}</div><div style={{fontSize:12,color:PC.textSub}}>{user?.name}님{user?.branch?` · ${user.branch}점`:""}</div></div>
           </div>
           <button onClick={()=>{setScreen("login");setLoginName("");setLoginPw("");resetForm();}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
         </div>
