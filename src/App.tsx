@@ -399,6 +399,8 @@ function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,v
   const [locs,setLocs]=useState<string[]>([]);
   const [loc,setLoc]=useState("");
   const [saving,setSaving]=useState(false);
+  const fbOn=source==="bias"; // 측정하면서 피드백 적기 (BIAS만) → records.admin_comment(원장님 코멘트)로 저장
+  const [fb,setFb]=useState("");
 
   useEffect(()=>{
     if(!withLocation)return;
@@ -411,7 +413,7 @@ function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,v
   const capturedCount=caps.filter(v=>v!==null).length;
 
   function close(){
-    if((capturedCount>0||vState==="rec")&&!confirm("측정한 기록이 저장되지 않았어요. 닫을까요?"))return;
+    if((capturedCount>0||vState==="rec"||fb.trim())&&!confirm("측정한 기록이 저장되지 않았어요. 닫을까요?"))return;
     voiceDiscard();
     onClose();
   }
@@ -444,6 +446,7 @@ function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,v
       academy_code:academyCode,
     };
     if(withLocation&&loc)body.location=loc;
+    if(fbOn&&fb.trim()){body.admin_comment=fb.trim();body.comment_updated_at=new Date().toISOString();}
     setSaving(true);
     let voice:string|null=vText;
     const failMsg="코치 음성 중 일부 구간 받아쓰기에 실패했어요. 받아쓴 부분만 저장할까요?\n(취소하면 '다시 받아쓰기'를 눌러볼 수 있어요)";
@@ -527,6 +530,12 @@ function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,v
                 <div style={{fontSize:11,color:PC.textLight,marginTop:4}}>[1R] 같은 구간 이름표는 그대로 두고 내용만 고치세요.</div>
               </div>
             )}
+          </div>
+        )}
+        {fbOn&&(
+          <div style={card}>
+            <div style={{fontSize:13,fontWeight:700,color:PC.text,marginBottom:6}}>💬 피드백 <span style={{fontWeight:400,color:PC.textSub}}>— 저장하면 학생에게 원장님 코멘트로 보여요 (선택)</span></div>
+            <textarea value={fb} onChange={e=>setFb(e.target.value)} rows={3} placeholder="예) 2바퀴부터 페이스 떨어짐, 구조 더미 끌 때 자세 낮게" style={{width:"100%",boxSizing:"border-box",border:`1px solid ${PC.border}`,borderRadius:8,padding:8,fontSize:16,lineHeight:1.5,color:PC.text,background:PC.white,resize:"vertical",fontFamily:"inherit"}}/>
           </div>
         )}
         {withLocation&&locs.length>0&&(
