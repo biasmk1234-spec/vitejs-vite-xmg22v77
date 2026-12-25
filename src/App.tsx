@@ -1428,9 +1428,16 @@ function InstallHint(){
 
 // ── 앱 일시정지 화면 (관리자가 켜면 학생에게 오류처럼 보임) ──
 // 숨은 입구: "오류 코드" 줄을 5번 누르면 로그인 화면이 열림 (원장님 마스터 로그인용)
-function PausedScreen({onSecret}:{onSecret:()=>void}){
+function PausedScreen({onSecret}:{onSecret:(ownerPw:string)=>void}){
   const n=useRef(0);const tm=useRef<any>(null);
-  const tap=()=>{n.current++;clearTimeout(tm.current);tm.current=setTimeout(()=>{n.current=0;},2500);if(n.current>=5){n.current=0;onSecret();}};
+  const [ask,setAsk]=useState(false);const [pw,setPw]=useState("");const [bad,setBad]=useState(false);const [busy,setBusy]=useState(false);
+  const tap=()=>{n.current++;clearTimeout(tm.current);tm.current=setTimeout(()=>{n.current=0;},2500);if(n.current>=5){n.current=0;setAsk(true);}};
+  const go=async()=>{
+    if(!pw||busy)return;setBusy(true);setBad(false);
+    let ok=false;try{ok=(await dbRpc("owner_check",{p_owner:pw}))===true;}catch{}
+    setBusy(false);
+    if(ok)onSecret(pw);else{setBad(true);setPw("");}
+  };
   return(
     <div style={{fontFamily:"-apple-system,'Apple SD Gothic Neo',sans-serif",minHeight:"100vh",background:"#f5f6f8",display:"flex",alignItems:"center",justifyContent:"center",padding:"2rem 1.25rem"}}>
       <div style={{width:"100%",maxWidth:380,textAlign:"center"}}>
@@ -1443,6 +1450,41 @@ function PausedScreen({onSecret}:{onSecret:()=>void}){
         <p style={{fontSize:14,lineHeight:1.6,color:"#6b7280",margin:"0 0 22px"}}>서버에 연결할 수 없습니다.<br/>잠시 후 다시 시도해 주세요.</p>
         <button onClick={()=>window.location.reload()} style={{fontSize:15,fontWeight:600,color:"#2b2f36",background:"#fff",border:"1px solid #d5d9e0",borderRadius:10,padding:"11px 28px",cursor:"pointer"}}>다시 시도</button>
         <p onClick={tap} style={{fontSize:12,color:"#a0a6b1",marginTop:28,userSelect:"none",cursor:"default"}}>오류 코드: 503 Service Unavailable</p>
+        {ask&&<div style={{display:"flex",gap:6,justifyContent:"center",marginTop:8}}>
+          <input type="password" autoFocus value={pw} onChange={e=>{setPw(e.target.value);setBad(false);}} onKeyDown={e=>e.key==="Enter"&&go()} placeholder={bad?"다시 입력":""} style={{width:150,fontSize:16,padding:"7px 10px",border:`1px solid ${bad?"#e0a0a0":"#d5d9e0"}`,borderRadius:8,background:"#fff",color:"#2b2f36"}}/>
+          <button onClick={go} disabled={busy} style={{fontSize:13,padding:"7px 12px",border:"1px solid #d5d9e0",borderRadius:8,background:"#fff",color:"#6b7280",cursor:"pointer"}}>확인</button>
+        </div>}
+      </div>
+    </div>
+  );
+}
+
+// ── 원장 전용 비밀번호 입력/만들기 (일시정지 켜기·끄기용) ──
+function OwnerPwModal({mode,onSubmit,onClose}:{mode:"create"|"enter",onSubmit:(pw:string)=>Promise<string|null>,onClose:()=>void}){
+  const [a,setA]=useState("");const [b,setB]=useState("");const [err,setErr]=useState("");const [busy,setBusy]=useState(false);
+  const go=async()=>{
+    if(busy)return;
+    if(mode==="create"){ if(a.length<4){setErr("4자 이상으로 정해 주세요");return;} if(a!==b){setErr("두 번 입력한 비밀번호가 달라요");return;} }
+    else if(!a){setErr("비밀번호를 입력하세요");return;}
+    setBusy(true);setErr("");
+    const e=await onSubmit(a);
+    setBusy(false);
+    if(e){setErr(e);if(mode==="enter")setA("");}
+  };
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:1100,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+      <div style={{background:PC.white,borderRadius:16,width:"100%",maxWidth:360,padding:"18px 16px"}}>
+        <div style={{fontSize:16,fontWeight:800,color:PC.text,marginBottom:6}}>🔒 원장 전용 비밀번호</div>
+        <p style={{fontSize:13,color:PC.textSub,margin:"0 0 12px",lineHeight:1.5}}>{mode==="create"
+          ?<>처음 한 번만 정해요. 앞으로 <b>일시정지 켜기·끄기</b>와 <b>일시정지 중 입장</b>은 이 비밀번호로만 돼요. 마스터 비밀번호와 다르게, 다른 선생님께 알려주지 않은 걸로 정해 주세요.</>
+          :<>일시정지를 바꾸려면 원장 전용 비밀번호가 필요해요.</>}</p>
+        <input type="password" autoFocus value={a} onChange={e=>{setA(e.target.value);setErr("");}} onKeyDown={e=>e.key==="Enter"&&(mode==="enter"?go():undefined)} placeholder={mode==="create"?"새 비밀번호 (4자 이상)":"원장 전용 비밀번호"} style={{...inSt,marginBottom:8}}/>
+        {mode==="create"&&<input type="password" value={b} onChange={e=>{setB(e.target.value);setErr("");}} onKeyDown={e=>e.key==="Enter"&&go()} placeholder="한 번 더 입력" style={{...inSt,marginBottom:8}}/>}
+        {err&&<p style={{fontSize:13,color:PC.danger,margin:"0 0 8px"}}>{err}</p>}
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={onClose} style={{flex:1,padding:"11px",borderRadius:10,border:`1px solid ${PC.border}`,background:PC.white,color:PC.textSub,fontSize:14,cursor:"pointer"}}>취소</button>
+          <button onClick={go} disabled={busy} style={{flex:2,padding:"11px",borderRadius:10,border:"none",background:PC.primary,color:PC.white,fontSize:14,fontWeight:700,cursor:"pointer",opacity:busy?0.6:1}}>{busy?"확인 중...":mode==="create"?"비밀번호 정하기":"확인"}</button>
+        </div>
       </div>
     </div>
   );
@@ -1489,16 +1531,31 @@ export default function App(){
   const adm=(fn:string,args:any)=>dbRpc(fn,{p_code:"",p_pw:masterPw,...args});
   const [paused,setPaused]=useState(false);   // 앱 일시정지 (DB app_settings.bias_paused)
   const [pauseBypass,setPauseBypass]=useState(false); // 숨은 입구로 로그인 화면 연 상태
+  const [ownerPw,setOwnerPw]=useState("");             // 원장 전용 비밀번호 (확인된 경우만, 메모리에만)
+  const [ownerModal,setOwnerModal]=useState<null|"create"|"enter">(null);
   useEffect(()=>{
     const chk=()=>dbRpc("app_paused",{}).then(r=>setPaused(r===true)).catch(()=>{});
     chk();const t=setInterval(chk,60000);
     return ()=>clearInterval(t);
   },[]);
-  const togglePause=async()=>{
+  const doPause=async(owner:string)=>{
     const next=!paused;
-    if(!confirm(next?"앱을 일시정지할까요?\n\n학생들에게는 '일시적인 오류' 화면만 보이고, 로그인·가입·기록 입력이 막혀요.\n(원장님은 그대로 쓸 수 있어요)":"앱을 다시 열까요?\n학생들이 바로 다시 쓸 수 있어요."))return;
-    try{ const r=await adm("admin_set_paused",{p_paused:next}); setPaused(r===true); }
+    if(!confirm(next?"앱을 일시정지할까요?\n\n학생과 다른 관리자에게는 '일시적인 오류' 화면만 보이고, 로그인·가입이 막혀요.\n(원장 전용 비밀번호를 아는 원장님만 들어올 수 있어요)":"앱을 다시 열까요?\n학생과 다른 관리자가 바로 다시 쓸 수 있어요."))return;
+    try{ const r=await adm("admin_set_paused",{p_paused:next,p_owner:owner}); setPaused(r===true); }
     catch(e:any){ alert("바꾸지 못했어요: "+e.message); }
+  };
+  const togglePause=async()=>{
+    if(ownerPw){doPause(ownerPw);return;}
+    let has=true;try{has=(await dbRpc("owner_has_pw",{}))===true;}catch{}
+    setOwnerModal(has?"enter":"create");
+  };
+  const submitOwner=async(pw:string):Promise<string|null>=>{
+    try{
+      if(ownerModal==="create"){ await dbRpc("owner_set_pw",{p_master:masterPw,p_new:pw}); }
+      else if((await dbRpc("owner_check",{p_owner:pw}))!==true) return "비밀번호가 틀렸어요";
+    }catch(e:any){ return String(e.message).includes("already")?"이미 정해진 비밀번호가 있어요. 새로고침 후 다시 해 주세요.":"오류: "+e.message; }
+    setOwnerPw(pw);setOwnerModal(null);doPause(pw);
+    return null;
   };
   const moveStudentToClass=async(studentId:string,className:string|null)=>{
     await adm("admin_set_class",{p_id:studentId,p_class:className});
@@ -1573,7 +1630,7 @@ export default function App(){
     if(!loginName.trim()||!loginPw.trim()){setLoginErr("이름과 비밀번호를 입력하세요");return;}
     setLoading(true);setLoginErr("");setSuggestName("");
     let isMaster=false;
-    try{ isMaster=!!(await dbRpc("master_login",{p_pw:loginPw})); }catch{}
+    try{ isMaster=!!(await dbRpc("master_login",{p_pw:loginPw,p_owner:ownerPw||null})); }catch{}
     if(isMaster){
       setMasterPw(loginPw);HR_PW=loginPw;
       setUser({name:"원장님",isAdmin:true});
@@ -1717,7 +1774,7 @@ export default function App(){
   const stuNames=approvedStudents.map(s=>s.name);
   const activeStu=adminStu||stuNames[0]||"";
 
-  if(paused&&!user?.isAdmin&&!pauseBypass) return <PausedScreen onSecret={()=>{setPauseBypass(true);setScreen("login");setUser(null);}}/>;
+  if(paused&&!(user?.isAdmin&&ownerPw)&&!pauseBypass) return <PausedScreen onSecret={pw=>{setOwnerPw(pw);setPauseBypass(true);setScreen("login");setUser(null);}}/>;
 
   if(screen==="login") return(
     <div style={{fontFamily:"'Apple SD Gothic Neo',sans-serif",minHeight:"100vh",background:"#0f2044",display:"flex",alignItems:"center",justifyContent:"center",padding:"2rem 1rem"}}>
@@ -1763,11 +1820,12 @@ export default function App(){
           </div>
           <div style={{display:"flex",gap:6}}>
             <button onClick={togglePause} style={{fontSize:13,fontWeight:700,color:paused?PC.white:PC.textSub,background:paused?PC.danger:PC.white,border:`1px solid ${paused?PC.danger:PC.border}`,borderRadius:8,padding:"6px 10px",cursor:"pointer",whiteSpace:"nowrap"}}>{paused?"▶ 다시 열기":"⏸ 일시정지"}</button>
-            <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
+            <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);setOwnerPw("");}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
           </div>
         </div>
       </div>
-      {paused&&<div style={{background:PC.danger,color:PC.white,fontSize:13,fontWeight:600,padding:"8px 1.25rem",textAlign:"center"}}>⏸ 앱 일시정지 중 — 학생들에게는 오류 화면이 보여요. 다시 열려면 오른쪽 위 [▶ 다시 열기]</div>}
+      {paused&&<div style={{background:PC.danger,color:PC.white,fontSize:13,fontWeight:600,padding:"8px 1.25rem",textAlign:"center"}}>⏸ 앱 일시정지 중 — 학생·다른 관리자에게는 오류 화면이 보여요. 다시 열려면 오른쪽 위 [▶ 다시 열기]</div>}
+      {ownerModal&&<OwnerPwModal mode={ownerModal} onSubmit={submitOwner} onClose={()=>setOwnerModal(null)}/>}
       {/* 관리자 탭 */}
       <div style={{display:"flex",gap:0,padding:"0 1.25rem",borderBottom:`1px solid ${PC.border}`,background:PC.white}}>
         {(["records","classes","external","academy"] as const).map(t=>(
