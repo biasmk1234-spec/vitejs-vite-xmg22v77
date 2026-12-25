@@ -1426,6 +1426,28 @@ function InstallHint(){
   );
 }
 
+// ── 앱 일시정지 화면 (관리자가 켜면 학생에게 오류처럼 보임) ──
+// 숨은 입구: "오류 코드" 줄을 5번 누르면 로그인 화면이 열림 (원장님 마스터 로그인용)
+function PausedScreen({onSecret}:{onSecret:()=>void}){
+  const n=useRef(0);const tm=useRef<any>(null);
+  const tap=()=>{n.current++;clearTimeout(tm.current);tm.current=setTimeout(()=>{n.current=0;},2500);if(n.current>=5){n.current=0;onSecret();}};
+  return(
+    <div style={{fontFamily:"-apple-system,'Apple SD Gothic Neo',sans-serif",minHeight:"100vh",background:"#f5f6f8",display:"flex",alignItems:"center",justifyContent:"center",padding:"2rem 1.25rem"}}>
+      <div style={{width:"100%",maxWidth:380,textAlign:"center"}}>
+        <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true" style={{marginBottom:18}}>
+          <circle cx="32" cy="32" r="30" fill="#e8eaee"/>
+          <path d="M32 17v20" stroke="#8a919e" strokeWidth="5" strokeLinecap="round"/>
+          <circle cx="32" cy="46" r="3.2" fill="#8a919e"/>
+        </svg>
+        <h1 style={{fontSize:20,fontWeight:700,color:"#2b2f36",margin:"0 0 10px"}}>일시적인 오류가 발생했습니다</h1>
+        <p style={{fontSize:14,lineHeight:1.6,color:"#6b7280",margin:"0 0 22px"}}>서버에 연결할 수 없습니다.<br/>잠시 후 다시 시도해 주세요.</p>
+        <button onClick={()=>window.location.reload()} style={{fontSize:15,fontWeight:600,color:"#2b2f36",background:"#fff",border:"1px solid #d5d9e0",borderRadius:10,padding:"11px 28px",cursor:"pointer"}}>다시 시도</button>
+        <p onClick={tap} style={{fontSize:12,color:"#a0a6b1",marginTop:28,userSelect:"none",cursor:"default"}}>오류 코드: 503 Service Unavailable</p>
+      </div>
+    </div>
+  );
+}
+
 export default function App(){
   const [screen,setScreen]=useState("login");
   const [user,setUser]=useState<any>(null);
@@ -1465,6 +1487,19 @@ export default function App(){
   const [classViewStu,setClassViewStu]=useState<string|null>(null);
   const [masterPw,setMasterPw]=useState("");
   const adm=(fn:string,args:any)=>dbRpc(fn,{p_code:"",p_pw:masterPw,...args});
+  const [paused,setPaused]=useState(false);   // 앱 일시정지 (DB app_settings.bias_paused)
+  const [pauseBypass,setPauseBypass]=useState(false); // 숨은 입구로 로그인 화면 연 상태
+  useEffect(()=>{
+    const chk=()=>dbRpc("app_paused",{}).then(r=>setPaused(r===true)).catch(()=>{});
+    chk();const t=setInterval(chk,60000);
+    return ()=>clearInterval(t);
+  },[]);
+  const togglePause=async()=>{
+    const next=!paused;
+    if(!confirm(next?"앱을 일시정지할까요?\n\n학생들에게는 '일시적인 오류' 화면만 보이고, 로그인·가입·기록 입력이 막혀요.\n(원장님은 그대로 쓸 수 있어요)":"앱을 다시 열까요?\n학생들이 바로 다시 쓸 수 있어요."))return;
+    try{ const r=await adm("admin_set_paused",{p_paused:next}); setPaused(r===true); }
+    catch(e:any){ alert("바꾸지 못했어요: "+e.message); }
+  };
   const moveStudentToClass=async(studentId:string,className:string|null)=>{
     await adm("admin_set_class",{p_id:studentId,p_class:className});
     setAllStudents(prev=>prev.map(s=>s.id===studentId?{...s,class_name:className}:s));
@@ -1565,6 +1600,7 @@ export default function App(){
     }
     try{
       const res=await dbRpc("student_login",{p_name:loginName.trim(),p_pw:loginPw,p_source:"bias"});
+      if(res.paused){setPaused(true);setPauseBypass(false);setLoading(false);return;}
       if(res.found){
         if(!res.ok){
           const base=loginName.trim();
@@ -1575,6 +1611,7 @@ export default function App(){
       } else {
         if(!signupBranch){setNeedBranch(true);setLoading(false);return;}
         const created=await dbRpc("student_signup",{p_name:loginName.trim(),p_pw:loginPw,p_source:"bias",p_branch:signupBranch});
+        if(created.paused){setPaused(true);setPauseBypass(false);setLoading(false);return;}
         if(!created.ok){setLoginErr("이미 사용 중인 이름이에요. 다시 로그인해주세요.");setLoading(false);return;}
         setNeedBranch(false);setSignupBranch("");
         setLoginErr(`✅ ${created.branch||signupBranch}점 가입 신청이 완료됐습니다. 원장님 승인 후 이용 가능합니다.`);
@@ -1595,6 +1632,7 @@ export default function App(){
     setLoading(true);setLoginErr("");
     try{
       const created=await dbRpc("student_signup",{p_name:suggestName,p_pw:loginPw,p_source:"bias",p_branch:signupBranch});
+      if(created.paused){setPaused(true);setPauseBypass(false);setLoading(false);return;}
       if(!created.ok){setLoginErr("이미 사용 중인 이름이에요. 다른 이름으로 시도해주세요.");setLoading(false);return;}
       setSuggestName("");setSignupBranch("");
       setLoginErr(`✅ '${suggestName}'(${created.branch||signupBranch}점)으로 가입 신청 완료. 원장님 승인 후 이용 가능합니다.`);
@@ -1679,6 +1717,8 @@ export default function App(){
   const stuNames=approvedStudents.map(s=>s.name);
   const activeStu=adminStu||stuNames[0]||"";
 
+  if(paused&&!user?.isAdmin&&!pauseBypass) return <PausedScreen onSecret={()=>{setPauseBypass(true);setScreen("login");setUser(null);}}/>;
+
   if(screen==="login") return(
     <div style={{fontFamily:"'Apple SD Gothic Neo',sans-serif",minHeight:"100vh",background:"#0f2044",display:"flex",alignItems:"center",justifyContent:"center",padding:"2rem 1rem"}}>
       <div style={{width:"100%",maxWidth:420}}>
@@ -1721,9 +1761,13 @@ export default function App(){
             <LogoBox/>
             <div><div style={{fontSize:15,fontWeight:800,color:PC.text}}>{APP_TITLE}</div><div style={{fontSize:12,color:PC.textSub}}>관리자</div></div>
           </div>
-          <button onClick={()=>{setScreen("login");setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
+          <div style={{display:"flex",gap:6}}>
+            <button onClick={togglePause} style={{fontSize:13,fontWeight:700,color:paused?PC.white:PC.textSub,background:paused?PC.danger:PC.white,border:`1px solid ${paused?PC.danger:PC.border}`,borderRadius:8,padding:"6px 10px",cursor:"pointer",whiteSpace:"nowrap"}}>{paused?"▶ 다시 열기":"⏸ 일시정지"}</button>
+            <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
+          </div>
         </div>
       </div>
+      {paused&&<div style={{background:PC.danger,color:PC.white,fontSize:13,fontWeight:600,padding:"8px 1.25rem",textAlign:"center"}}>⏸ 앱 일시정지 중 — 학생들에게는 오류 화면이 보여요. 다시 열려면 오른쪽 위 [▶ 다시 열기]</div>}
       {/* 관리자 탭 */}
       <div style={{display:"flex",gap:0,padding:"0 1.25rem",borderBottom:`1px solid ${PC.border}`,background:PC.white}}>
         {(["records","classes","external","academy"] as const).map(t=>(
