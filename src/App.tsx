@@ -1544,8 +1544,14 @@ export default function App(){
     try{ const r=await adm("admin_set_paused",{p_paused:next,p_owner:owner}); setPaused(r===true); }
     catch(e:any){ alert("바꾸지 못했어요: "+e.message); }
   };
-  const togglePause=async()=>{
-    if(ownerPw){doPause(ownerPw);return;}
+  // 일시정지 버튼은 숨겨져 있음 — 관리자 화면 로고를 5번 연속 탭 → 원장 전용 비밀번호 → 버튼 나타남
+  const logoTap=useRef<{n:number,t:number}>({n:0,t:0});
+  const onLogoTap=async()=>{
+    if(ownerPw)return;
+    const now=Date.now(); const c=logoTap.current;
+    c.n=now-c.t<1500?c.n+1:1; c.t=now;
+    if(c.n<5)return;
+    c.n=0;
     let has=true;try{has=(await dbRpc("owner_has_pw",{}))===true;}catch{}
     setOwnerModal(has?"enter":"create");
   };
@@ -1554,7 +1560,7 @@ export default function App(){
       if(ownerModal==="create"){ await dbRpc("owner_set_pw",{p_master:masterPw,p_new:pw}); }
       else if((await dbRpc("owner_check",{p_owner:pw}))!==true) return "비밀번호가 틀렸어요";
     }catch(e:any){ return String(e.message).includes("already")?"이미 정해진 비밀번호가 있어요. 새로고침 후 다시 해 주세요.":"오류: "+e.message; }
-    setOwnerPw(pw);setOwnerModal(null);doPause(pw);
+    setOwnerPw(pw);setOwnerModal(null);
     return null;
   };
   const moveStudentToClass=async(studentId:string,className:string|null)=>{
@@ -1815,11 +1821,11 @@ export default function App(){
       <div style={hdrSt}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",paddingTop:"1rem",paddingBottom:"0.75rem"}}>
           <div style={{display:"flex",alignItems:"center",gap:10}}>
-            <LogoBox/>
+            <div onClick={onLogoTap} style={{cursor:"default",userSelect:"none",WebkitUserSelect:"none"}}><LogoBox/></div>
             <div><div style={{fontSize:15,fontWeight:800,color:PC.text}}>{APP_TITLE}</div><div style={{fontSize:12,color:PC.textSub}}>관리자</div></div>
           </div>
           <div style={{display:"flex",gap:6}}>
-            <button onClick={togglePause} style={{fontSize:13,fontWeight:700,color:paused?PC.white:PC.textSub,background:paused?PC.danger:PC.white,border:`1px solid ${paused?PC.danger:PC.border}`,borderRadius:8,padding:"6px 10px",cursor:"pointer",whiteSpace:"nowrap"}}>{paused?"▶ 다시 열기":"⏸ 일시정지"}</button>
+            {ownerPw&&<button onClick={()=>doPause(ownerPw)} style={{fontSize:13,fontWeight:700,color:paused?PC.white:PC.textSub,background:paused?PC.danger:PC.white,border:`1px solid ${paused?PC.danger:PC.border}`,borderRadius:8,padding:"6px 10px",cursor:"pointer",whiteSpace:"nowrap"}}>{paused?"▶ 다시 열기":"⏸ 일시정지"}</button>}
             <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);setOwnerPw("");}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
           </div>
         </div>
