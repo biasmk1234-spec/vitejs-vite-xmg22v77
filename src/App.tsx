@@ -1203,7 +1203,10 @@ const hrTotal=(r:any)=>Number(r.total_sec||r.total_time||0);
 const localISO=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().split("T")[0];};
 const hhmm=(iso:string)=>{try{return new Date(iso).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false});}catch{return "";}};
 // 사진 고른 순서 = 측정 순서. 순서는 절대 뒤바꾸지 않고(순서 유지 정렬), 캡처 안 찍은 기록은 그래프 길이로 찾아서 건너뜀.
-// 비용: 짝 = 길이 차이(초, 15초 넘으면 불가) / 사진 남김 = 15 / 기록 건너뜀 = 0.5
+// 시계를 늦게 멈추면 그래프만 길어짐(출발은 0:00 그대로) → 길면 너그럽게, 짧으면 엄하게
+// 비용: 짝 = hrGapCost(그래프 길이 − 측정 시간) / 사진 남김 = 15 / 기록 건너뜀 = 0.5
+const hrGapCost=(d:number)=>d>=0?(d<=400?d*0.1:INF_GAP):(d>=-35?-d:INF_GAP);
+const INF_GAP=1e6;
 function hrMatch(items:HrItem[],recs:any[]):Record<number,{id:string,diff:number,amb:boolean}>{
   const ok=items.filter(it=>it.status==="ok"&&it.dur); const n=ok.length,m=recs.length;
   const SKIP_P=15,SKIP_R=0.5,INF=1e9;
@@ -1213,11 +1216,16 @@ function hrMatch(items:HrItem[],recs:any[]):Record<number,{id:string,diff:number
     const v=dp[a][b]; if(v>=INF)continue;
     if(b<m&&v+SKIP_R<dp[a][b+1]){dp[a][b+1]=v+SKIP_R;bk[a][b+1]=1;}
     if(a<n&&v+SKIP_P<dp[a+1][b]){dp[a+1][b]=v+SKIP_P;bk[a+1][b]=2;}
-    if(a<n&&b<m){const d=Math.abs(ok[a].dur!-hrTotal(recs[b]));if(d<=15&&v+d<dp[a+1][b+1]){dp[a+1][b+1]=v+d;bk[a+1][b+1]=3;}}
+    if(a<n&&b<m){const c=hrGapCost(ok[a].dur!-hrTotal(recs[b]));if(c<INF_GAP&&v+c<dp[a+1][b+1]){dp[a+1][b+1]=v+c;bk[a+1][b+1]=3;}}
   }
   const out:Record<number,{id:string,diff:number,amb:boolean}>={};
   let a=n,b=m;
-  while(a>0||b>0){const t=bk[a][b]; if(t===3){out[ok[a-1].key]={id:recs[b-1].id,diff:ok[a-1].dur!-hrTotal(recs[b-1]),amb:false};a--;b--;} else if(t===2)a--; else b--;}
+  const byRec:Record<number,number>={};
+  while(a>0||b>0){const t=bk[a][b]; if(t===3){out[ok[a-1].key]={id:recs[b-1].id,diff:ok[a-1].dur!-hrTotal(recs[b-1]),amb:false};byRec[b-1]=ok[a-1].key;a--;b--;} else if(t===2)a--; else b--;}
+  // 중간에 건너뛴 기록이 있으면 그 앞뒤 사진은 "늦게 멈춤"인지 "캡처 빠짐"인지 길이만으론 애매 → 확인 표시
+  const idx=Object.keys(byRec).map(Number);
+  if(idx.length){const lo=Math.min(...idx),hi=Math.max(...idx);
+    for(let u=lo+1;u<hi;u++)if(byRec[u]===undefined)[u-1,u+1].forEach(w=>{if(byRec[w]!==undefined)out[byRec[w]].amb=true;});}
   return out;
 }
 function HrBatchModal({records,onClose,onSaved}:{records:any[],onClose:()=>void,onSaved:(r:any)=>void}){
@@ -1289,20 +1297,20 @@ function HrBatchModal({records,onClose,onSaved}:{records:any[],onClose:()=>void,
         </div>
         <div style={{fontSize:12,color:PC.textSub,marginBottom:10,lineHeight:1.5}}>
           이날 측정 기록 <b style={{color:PC.text}}>{dayRecs.length}건</b> 중 심박 없는 <b style={{color:PC.text}}>{cands.length}건</b>에 넣어요{hadHr?` (이미 있는 ${hadHr}건은 제외)`:""}.<br/>
-          <b style={{color:PC.text}}>측정한 순서대로</b> 사진을 고르면 그 순서대로 넣어요. 캡처가 빠진 사람은 그래프 길이로 찾아서 건너뛰어요. 출발점은 시계 0:00이에요.
+          <b style={{color:PC.text}}>측정한 순서대로</b> 사진을 고르면 그 순서대로 넣어요. 캡처가 빠진 사람은 그래프 길이로 찾아서 건너뛰어요. 출발점은 시계 0:00이라 시계를 늦게 멈춰도 괜찮아요.
         </div>
         <input ref={fileRef} type="file" accept="image/*" multiple style={{display:"none"}} onChange={e=>{const fs=Array.from(e.target.files||[]);e.target.value="";pick(fs);}}/>
         {!reading&&!saving&&<button disabled={!cands.length} onClick={()=>fileRef.current?.click()} style={{width:"100%",padding:"11px",borderRadius:10,border:"none",background:cands.length?"#fce8e6":PC.borderLight,color:cands.length?"#a50e0e":PC.textLight,fontSize:14,fontWeight:700,cursor:cands.length?"pointer":"default",marginBottom:10}}>{items.length?"사진 다시 고르기":"📷 심박 캡처 여러 장 고르기"}</button>}
         {reading&&<div style={{fontSize:13,color:PC.textSub,marginBottom:10}}>캡처 읽는 중… {done}/{items.length}</div>}
         {!reading&&items.length>0&&(
           <div style={{fontSize:12,color:PC.textSub,marginBottom:8}}>
-            짝 지음 <b style={{color:PC.text}}>{ready.length}</b> · 확인 필요 <b style={{color:"#b06000"}}>{ready.filter(it=>Math.abs(it.diff??0)>3).length}</b>{noMatch?<> · 맞는 기록 없음 <b style={{color:PC.danger}}>{noMatch}</b></>:null}{failN?<> · 읽기 실패 <b style={{color:PC.danger}}>{failN}</b></>:null}
+            짝 지음 <b style={{color:PC.text}}>{ready.length}</b> · 확인 필요 <b style={{color:"#b06000"}}>{ready.filter(it=>{const g=Math.round(it.diff??0);return g<-3||g>90||it.amb;}).length}</b>{noMatch?<> · 맞는 기록 없음 <b style={{color:PC.danger}}>{noMatch}</b></>:null}{failN?<> · 읽기 실패 <b style={{color:PC.danger}}>{failN}</b></>:null}
           </div>
         )}
         <div style={{display:"flex",flexDirection:"column",gap:8}}>
           {items.map(it=>{
             const rec=cands.find(c=>c.id===it.recId);
-            const warn=it.recId&&Math.abs(it.diff??0)>3;
+            const gd=Math.round(it.diff??0); const warn=!!it.recId&&(gd<-3||gd>90||!!it.amb);
             return(
               <div key={it.key} style={{border:`1px solid ${warn?"#f6c26b":PC.border}`,borderRadius:10,padding:8,background:warn?"#fffaf0":PC.white}}>
                 <div style={{display:"flex",gap:8,alignItems:"flex-start"}}>
@@ -1319,8 +1327,9 @@ function HrBatchModal({records,onClose,onSaved}:{records:any[],onClose:()=>void,
                       </select>
                       <div style={{display:"flex",gap:4,alignItems:"center",marginTop:4,flexWrap:"wrap"}}>
                         {!it.recId?badge(PC.borderLight,PC.danger,"맞는 기록 없음 — 직접 골라주세요")
-                          :warn?badge("#fef7e0","#b06000",`${Math.round(Math.abs(it.diff??0))}초 차이 · 확인`)
-                          :badge(PC.successLight,"#137333",`✓ ${Math.round(Math.abs(it.diff??0))}초 차이`)}
+                          :warn&&it.amb?badge("#fef7e0","#b06000","앞뒤에 건너뛴 사람 있음 · 순서 확인")
+                          :warn?badge("#fef7e0","#b06000",gd<0?`그래프가 ${-gd}초 짧음 · 확인`:`시계 ${gd}초 늦게 멈춤 · 확인`)
+                          :badge(PC.successLight,"#137333",gd>3?`✓ 시계 ${gd}초 늦게 멈춤`:`✓ ${Math.abs(gd)}초 차이`)}
                         {rec&&<button onClick={()=>setItems(p=>p.map(x=>x.key===it.key?{...x,show:!x.show}:x))} style={{fontSize:11,border:"none",background:"none",color:PC.primary,cursor:"pointer",padding:"2px 4px"}}>{it.show?"그래프 닫기":"그래프 보기"}</button>}
                       </div>
                     </>)}
