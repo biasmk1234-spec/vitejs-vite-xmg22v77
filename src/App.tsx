@@ -1785,6 +1785,39 @@ export default function App(){
   const rFgs=["#34a853","#34a853","#f29900","#ea4335","#c5221f"];
   const rLbls=["매우 힘듦","힘듦","보통","좋음","매우 좋음"];
 
+  // 새로고침: 화면은 그대로 두고 데이터만 다시 불러옴(로그인·선택한 학생 유지) — 홈 화면 앱엔 브라우저 새로고침이 없어서
+  const [refreshing,setRefreshing]=useState(false);
+  async function refreshData(){
+    if(refreshing)return; setRefreshing(true);
+    try{
+      if(user?.isAdmin){
+        const [rows,stus,cls]=await Promise.all([
+          dbGetAll("records","source=eq.bias&order=created_at.desc,id.asc"),
+          dbGet("students","source=eq.bias&order=created_at.desc"),
+          dbGet("classes","academy_code=eq.bias&order=created_at.asc"),
+        ]);
+        if(Array.isArray(rows))setAllHist(rows);
+        if(Array.isArray(stus))setAllStudents(stus);
+        if(Array.isArray(cls))setClassRows(cls.map((c:any)=>({name:c.name,branch:brOf(c)})));
+        if(extLoaded){
+          const [es,er,ac]=await Promise.all([
+            dbGet("students","source=eq.external&order=created_at.desc"),
+            dbGetAll("records","source=eq.external&order=created_at.desc,id.asc"),
+            dbGet("academies","order=created_at.asc"),
+          ]);
+          if(Array.isArray(es))setExtStudents(es);
+          if(Array.isArray(er))setExtHist(er);
+          if(Array.isArray(ac))setAcademies(ac);
+        }
+      }else if(user?.name){
+        const all=await dbGet("records",`student_name=eq.${encodeURIComponent(user.name)}&source=eq.bias&order=created_at.desc`);
+        if(Array.isArray(all))setMyHist(all);
+      }
+    }catch(e:any){alert("새로고침 실패: "+(e?.message||e));}
+    setRefreshing(false);
+  }
+  const refreshBtn=<button onClick={refreshData} disabled={refreshing} title="새로고침" aria-label="새로고침" style={{fontSize:17,lineHeight:1,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 10px",cursor:refreshing?"default":"pointer",opacity:refreshing?0.5:1}}><span style={{display:"inline-block",animation:refreshing?"bias-spin 0.8s linear infinite":undefined}}>↻</span><style>{"@keyframes bias-spin{to{transform:rotate(360deg)}}"}</style></button>;
+
   async function handleLogin(){
     if(!loginName.trim()||!loginPw.trim()){setLoginErr("이름과 비밀번호를 입력하세요");return;}
     setLoading(true);setLoginErr("");setSuggestName("");
@@ -1978,8 +2011,9 @@ export default function App(){
             <div><div style={{fontSize:15,fontWeight:800,color:PC.text}}>{APP_TITLE}</div><div style={{fontSize:12,color:PC.textSub}}>관리자</div></div>
           </div>
           <div style={{display:"flex",gap:6}}>
+            {refreshBtn}
             {ownerPw&&<button onClick={()=>doPause(ownerPw)} style={{fontSize:13,fontWeight:700,color:paused?PC.white:PC.textSub,background:paused?PC.danger:PC.white,border:`1px solid ${paused?PC.danger:PC.border}`,borderRadius:8,padding:"6px 10px",cursor:"pointer",whiteSpace:"nowrap"}}>{paused?"▶ 다시 열기":"⏸ 일시정지"}</button>}
-            <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);setOwnerPw("");}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
+            <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);setOwnerPw("");}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer",whiteSpace:"nowrap"}}>로그아웃</button>
           </div>
         </div>
       </div>
@@ -2342,7 +2376,10 @@ export default function App(){
             <LogoBox/>
             <div><div style={{fontSize:15,fontWeight:800,color:PC.text}}>{APP_TITLE}</div><div style={{fontSize:12,color:PC.textSub}}>{user?.name}님{user?.branch?` · ${user.branch}점`:""}</div></div>
           </div>
-          <button onClick={()=>{setScreen("login");setLoginName("");setLoginPw("");resetForm();}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer"}}>로그아웃</button>
+          <div style={{display:"flex",gap:6}}>
+            {refreshBtn}
+            <button onClick={()=>{setScreen("login");setLoginName("");setLoginPw("");resetForm();}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer",whiteSpace:"nowrap"}}>로그아웃</button>
+          </div>
         </div>
         <div style={{display:"flex",gap:0,borderBottom:`1px solid ${PC.border}`}}>
           {[["record","기록입력"],["history","내 기록"]].map(([k,v])=>(
