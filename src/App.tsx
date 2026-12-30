@@ -1116,7 +1116,7 @@ function HrBox({data,onSave}:{data:any,onSave:(updated:any)=>void}){
   const draft:HrData|null=bpm?{v:1,bpm,off,avg:trace?nAvg:hr!.avg,max:trace?nMax:hr!.max,dur:trace?dur:hr!.dur}:null;
   const lastAuto=useRef("");
   useEffect(()=>{ // 숫자가 바뀌면 시작점 자동으로 다시 잡기
-    if(!trace||!bpm)return; const k=`${avg}|${max}|${end}`; if(lastAuto.current===k)return; lastAuto.current=k; setOff(hrAutoOff(bpm,total));
+    if(!trace||!bpm)return; const k=`${avg}|${max}|${end}`; if(lastAuto.current===k)return; lastAuto.current=k; setOff(0); // 시계를 측정 시작과 같이 켬 → 출발 = 시계 0:00
   },[trace,avg,max,end]);
   async function pick(f:File){
     setErr("");setBusy("캡처 읽는 중…");setMode("edit");setTrace(null);lastAuto.current="";
@@ -1169,7 +1169,7 @@ function HrBox({data,onSave}:{data:any,onSave:(updated:any)=>void}){
           {draft&&(
             <>
               <div style={{fontSize:12,fontWeight:700,color:PC.text,margin:"2px 0 2px"}}>출발 지점 정하기</div>
-              <div style={{fontSize:12,color:PC.textSub,marginBottom:4,lineHeight:1.5}}>파란 상자 = 이번 측정({fmtMS(total)}). 상자를 끌어서 왼쪽 끝을 심박이 확 오르는 곳에 맞추세요. 끝은 자동으로 맞춰져요.</div>
+              <div style={{fontSize:12,color:PC.textSub,marginBottom:4,lineHeight:1.5}}>파란 상자 = 이번 측정({fmtMS(total)}). 출발은 시계 0:00으로 맞춰져 있어요. 어긋났을 때만 상자를 끌어서 옮기세요.</div>
               <HrAlignChart bpm={draft.bpm} off={off} setOff={setOff} h={data}/>
               <div style={{display:"flex",alignItems:"center",gap:6,marginTop:6,flexWrap:"wrap"}}>
                 <span style={{fontSize:12,color:PC.text,fontWeight:700}}>출발 = 시계</span>
@@ -1192,6 +1192,146 @@ function HrBox({data,onSave}:{data:any,onSave:(updated:any)=>void}){
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+// ── 심박 사진 한꺼번에 올리기: 그래프 길이(시계 0:00~끝) ≈ 측정 시간인 그날 기록을 찾아 자동으로 짝 짓기 ──
+// 시계를 측정 시작과 같이 켜므로 출발점은 0초(off=0)로 고정. 저장된 376건 중 85%가 그래프 길이-측정 시간 ±1초.
+type HrItem={key:number,file:File,url:string,status:"wait"|"ok"|"fail",msg?:string,trace?:{xs:number[],ys:number[]},avg?:number,max?:number,dur?:number,recId:string,diff?:number,amb?:boolean,show?:boolean};
+const hrTotal=(r:any)=>Number(r.total_sec||r.total_time||0);
+const localISO=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().split("T")[0];};
+const hhmm=(iso:string)=>{try{return new Date(iso).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false});}catch{return "";}};
+// 비용 = 길이 차이(초) + 순서 차이(사진 순서 vs 측정 순서, 최대 1.5초) → 작은 것부터 짝 짓기. 15초 넘게 차이 나면 짝 안 지음
+function hrMatch(items:HrItem[],recs:any[]):Record<number,{id:string,diff:number,amb:boolean}>{
+  const ok=items.filter(it=>it.status==="ok"&&it.dur);
+  const pr=(i:number,n:number)=>n>1?i/(n-1):0.5;
+  const pairs:{k:number,id:string,diff:number,cost:number}[]=[];
+  ok.forEach((it,i)=>recs.forEach((r,j)=>{const diff=it.dur!-hrTotal(r);if(Math.abs(diff)<=15)pairs.push({k:it.key,id:r.id,diff,cost:Math.abs(diff)+1.5*Math.abs(pr(i,ok.length)-pr(j,recs.length))});}));
+  pairs.sort((a,b)=>a.cost-b.cost);
+  const out:Record<number,{id:string,diff:number,amb:boolean}>={}; const used=new Set<string>();
+  for(const p of pairs){
+    if(out[p.k]||used.has(p.id))continue;
+    const it=ok.find(x=>x.key===p.k)!;
+    const amb=recs.some(r=>r.id!==p.id&&Math.abs(Math.abs(it.dur!-hrTotal(r))-Math.abs(p.diff))<1);
+    out[p.k]={id:p.id,diff:p.diff,amb}; used.add(p.id);
+  }
+  return out;
+}
+function HrBatchModal({records,onClose,onSaved}:{records:any[],onClose:()=>void,onSaved:(r:any)=>void}){
+  const [date,setDate]=useState(localISO());
+  const [items,setItems]=useState<HrItem[]>([]);
+  const [reading,setReading]=useState(false); const [saving,setSaving]=useState(false); const [done,setDone]=useState(0);
+  const fileRef=useRef<HTMLInputElement>(null);
+  const dayRecs=records.filter(r=>r.record_date===date&&(r.academy_code||"bias")==="bias"&&r.ratings?._by==="coach").sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)));
+  const cands=dayRecs.filter(r=>!r.hr);
+  const hadHr=dayRecs.length-cands.length;
+  useEffect(()=>()=>{items.forEach(it=>URL.revokeObjectURL(it.url));},[]);
+  async function readOne(f:File):Promise<Partial<HrItem>>{
+    const [img,nums]=await Promise.allSettled([hrLoadImage(f).then(hrTrace),hrReadNumbers(f,HR_PW)]);
+    const t=img.status==="fulfilled"?img.value:null;
+    if(!t)return {status:"fail",msg:"그래프를 못 찾았어요"};
+    if(nums.status!=="fulfilled")return {status:"fail",msg:"숫자를 못 읽었어요"};
+    const {avg,max,end}=nums.value; const dur=parseMS(end||"");
+    if(!(avg&&max&&max>avg&&dur>=30))return {status:"fail",msg:"평균·최대·끝 시간을 못 읽었어요"};
+    return {status:"ok",trace:t,avg,max,dur};
+  }
+  async function pick(files:File[]){
+    if(!files.length)return;
+    const base=Date.now();
+    const list:HrItem[]=files.map((f,i)=>({key:base+i,file:f,url:URL.createObjectURL(f),status:"wait",recId:""}));
+    setItems(list); setReading(true); setDone(0);
+    const res:HrItem[]=[...list]; let next=0,cnt=0;
+    await Promise.all([0,1,2].map(async()=>{
+      while(next<res.length){const i=next++; const r=await readOne(res[i].file).catch(()=>({status:"fail" as const,msg:"읽기 실패"})); res[i]={...res[i],...r}; cnt++; setDone(cnt);}
+    }));
+    const m=hrMatch(res,cands);
+    setItems(res.map(it=>m[it.key]?{...it,recId:m[it.key].id,diff:m[it.key].diff,amb:m[it.key].amb}:it));
+    setReading(false);
+  }
+  function choose(key:number,id:string){
+    setItems(prev=>{
+      const me=prev.find(x=>x.key===key)!;
+      return prev.map(x=>{
+        if(x.key===key){const r=cands.find(c=>c.id===id);return {...x,recId:id,diff:r&&x.dur?x.dur-hrTotal(r):undefined,amb:false};}
+        if(id&&x.recId===id){const r=cands.find(c=>c.id===me.recId);return {...x,recId:me.recId,diff:r&&x.dur?x.dur-hrTotal(r):undefined,amb:false};} // 이미 다른 사진이 고른 기록이면 서로 바꾸기
+        return x;
+      });
+    });
+  }
+  const ready=items.filter(it=>it.status==="ok"&&it.recId);
+  async function saveAll(){
+    if(!ready.length)return; setSaving(true); let ok=0; const fails:string[]=[];
+    for(const it of ready){
+      const rec=cands.find(c=>c.id===it.recId); if(!rec)continue;
+      const hr:HrData={v:1,bpm:hrSeries(it.trace!,it.avg!,it.max!,it.dur!),off:0,avg:it.avg!,max:it.max!,dur:it.dur!};
+      try{await dbPatch("records",rec.id,{hr});onSaved({...rec,hr});ok++;}catch{fails.push(rec.student_name);}
+    }
+    setSaving(false);
+    alert(`${ok}건 저장했어요.${fails.length?`\n저장 실패: ${fails.join(", ")}`:""}`);
+    if(!fails.length)onClose();
+  }
+  const sel:any={...inSt,padding:"6px 8px",fontSize:13};
+  const badge=(bg:string,fg:string,t:string)=><span style={{fontSize:11,fontWeight:700,background:bg,color:fg,borderRadius:6,padding:"2px 6px",whiteSpace:"nowrap"}}>{t}</span>;
+  const failN=items.filter(it=>it.status==="fail").length, noMatch=items.filter(it=>it.status==="ok"&&!it.recId).length;
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.45)",zIndex:1000,display:"flex",alignItems:"flex-start",justifyContent:"center",paddingTop:40,overflowY:"auto"}} onClick={()=>{if(!reading&&!saving)onClose();}}>
+      <div style={{background:PC.white,borderRadius:16,width:"min(680px,94vw)",padding:"1.25rem",margin:"0 1rem 2rem",textAlign:"left"}} onClick={e=>e.stopPropagation()}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+          <span style={{fontWeight:700,fontSize:15,color:PC.text}}>❤️ 심박 사진 한꺼번에 올리기</span>
+          {!reading&&!saving&&<button onClick={onClose} style={{background:"none",border:"none",fontSize:20,cursor:"pointer",color:PC.textSub}}>✕</button>}
+        </div>
+        <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}>
+          <span style={{fontSize:13,color:PC.textSub,whiteSpace:"nowrap"}}>측정 날짜</span>
+          <input type="date" value={date} disabled={reading||saving} onChange={e=>{setDate(e.target.value);setItems([]);}} style={{...inSt,padding:"6px 8px",fontSize:13,width:"auto"}}/>
+        </div>
+        <div style={{fontSize:12,color:PC.textSub,marginBottom:10,lineHeight:1.5}}>
+          이날 측정 기록 <b style={{color:PC.text}}>{dayRecs.length}건</b> 중 심박 없는 <b style={{color:PC.text}}>{cands.length}건</b>에 넣어요{hadHr?` (이미 있는 ${hadHr}건은 제외)`:""}.<br/>
+          그래프 길이와 측정 시간이 맞는 기록을 자동으로 찾아요. 출발점은 시계 0:00이에요.
+        </div>
+        <input ref={fileRef} type="file" accept="image/*" multiple style={{display:"none"}} onChange={e=>{const fs=Array.from(e.target.files||[]);e.target.value="";pick(fs);}}/>
+        {!reading&&!saving&&<button disabled={!cands.length} onClick={()=>fileRef.current?.click()} style={{width:"100%",padding:"11px",borderRadius:10,border:"none",background:cands.length?"#fce8e6":PC.borderLight,color:cands.length?"#a50e0e":PC.textLight,fontSize:14,fontWeight:700,cursor:cands.length?"pointer":"default",marginBottom:10}}>{items.length?"사진 다시 고르기":"📷 심박 캡처 여러 장 고르기"}</button>}
+        {reading&&<div style={{fontSize:13,color:PC.textSub,marginBottom:10}}>캡처 읽는 중… {done}/{items.length}</div>}
+        {!reading&&items.length>0&&(
+          <div style={{fontSize:12,color:PC.textSub,marginBottom:8}}>
+            짝 지음 <b style={{color:PC.text}}>{ready.length}</b> · 확인 필요 <b style={{color:"#b06000"}}>{ready.filter(it=>it.amb||Math.abs(it.diff??0)>3).length}</b>{noMatch?<> · 맞는 기록 없음 <b style={{color:PC.danger}}>{noMatch}</b></>:null}{failN?<> · 읽기 실패 <b style={{color:PC.danger}}>{failN}</b></>:null}
+          </div>
+        )}
+        <div style={{display:"flex",flexDirection:"column",gap:8}}>
+          {items.map(it=>{
+            const rec=cands.find(c=>c.id===it.recId);
+            const warn=it.recId&&(it.amb||Math.abs(it.diff??0)>3);
+            return(
+              <div key={it.key} style={{border:`1px solid ${warn?"#f6c26b":PC.border}`,borderRadius:10,padding:8,background:warn?"#fffaf0":PC.white}}>
+                <div style={{display:"flex",gap:8,alignItems:"flex-start"}}>
+                  <img src={it.url} alt="" style={{width:52,height:72,objectFit:"cover",borderRadius:6,border:`1px solid ${PC.borderLight}`,flexShrink:0}}/>
+                  <div style={{flex:1,minWidth:0}}>
+                    {it.status==="wait"&&<div style={{fontSize:12,color:PC.textSub}}>읽는 중…</div>}
+                    {it.status==="fail"&&<div style={{fontSize:12,color:PC.danger}}>{it.msg} — 이 사진은 학생 기록에서 따로 올려주세요.</div>}
+                    {it.status==="ok"&&(<>
+                      <div style={{fontSize:12,color:PC.textSub,marginBottom:4}}>그래프 <b style={{color:PC.text}}>{fmtMS(it.dur!)}</b> · 평균 {it.avg} · 최대 {it.max}</div>
+                      <select value={it.recId} disabled={reading||saving} onChange={e=>choose(it.key,e.target.value)} style={sel}>
+                        <option value="">— 넣지 않음 —</option>
+                        {cands.map(c=>{const d=it.dur!-hrTotal(c);return <option key={c.id} value={c.id}>{c.student_name} · {fmtMS(hrTotal(c))} · {hhmm(c.created_at)} ({Math.round(d)>0?"+":""}{Math.round(d)}초)</option>;})}
+                      </select>
+                      <div style={{display:"flex",gap:4,alignItems:"center",marginTop:4,flexWrap:"wrap"}}>
+                        {!it.recId?badge(PC.borderLight,PC.danger,"맞는 기록 없음 — 직접 골라주세요")
+                          :warn?badge("#fef7e0","#b06000",it.amb?"비슷한 기록 있음 · 확인":`${Math.round(Math.abs(it.diff??0))}초 차이 · 확인`)
+                          :badge(PC.successLight,"#137333",`✓ ${Math.round(Math.abs(it.diff??0))}초 차이`)}
+                        {rec&&<button onClick={()=>setItems(p=>p.map(x=>x.key===it.key?{...x,show:!x.show}:x))} style={{fontSize:11,border:"none",background:"none",color:PC.primary,cursor:"pointer",padding:"2px 4px"}}>{it.show?"그래프 닫기":"그래프 보기"}</button>}
+                      </div>
+                    </>)}
+                  </div>
+                </div>
+                {it.show&&rec&&it.status==="ok"&&<div style={{marginTop:6}}><HrChart hr={{v:1,bpm:hrSeries(it.trace!,it.avg!,it.max!,it.dur!),off:0,avg:it.avg!,max:it.max!,dur:it.dur!}} h={rec}/></div>}
+              </div>
+            );
+          })}
+        </div>
+        {!reading&&items.length>0&&(
+          <button onClick={saveAll} disabled={!ready.length||saving} style={{width:"100%",marginTop:12,padding:"12px",borderRadius:10,border:"none",background:ready.length?PC.primary:PC.border,color:PC.white,fontSize:14,fontWeight:700,cursor:ready.length?"pointer":"default"}}>{saving?"저장 중...":`${ready.length}건 저장`}</button>
+        )}
+      </div>
     </div>
   );
 }
@@ -1503,6 +1643,7 @@ export default function App(){
   const [recDate,setRecDate]=useState(todayISO());
   const [myHist,setMyHist]=useState<any[]>([]);
   const [allHist,setAllHist]=useState<any[]>([]);
+  const [hrBatch,setHrBatch]=useState(false);
   const [allStudents,setAllStudents]=useState<any[]>([]);
   const [adminStu,setAdminStu]=useState("");
   const [adminSearch,setAdminSearch]=useState("");
@@ -2094,7 +2235,9 @@ export default function App(){
           };
           return(
             <>
-              <div style={{display:"flex",justifyContent:"flex-end",marginBottom:8}}>
+              <div style={{display:"flex",justifyContent:"flex-end",gap:6,marginBottom:8}}>
+                {masterPw&&HR_PW&&!moveMode&&<button onClick={()=>setHrBatch(true)}
+                  style={{fontSize:13,padding:"6px 12px",borderRadius:20,border:"1.5px solid #f4b6b0",background:"#fce8e6",color:"#a50e0e",cursor:"pointer",fontWeight:600}}>❤️ 심박 사진 한꺼번에</button>}
                 <button onClick={()=>{setMoveMode(m=>!m);setMoveSel([]);}}
                   style={{fontSize:13,padding:"6px 12px",borderRadius:20,border:`1.5px solid ${moveMode?PC.danger:PC.border}`,background:PC.white,color:moveMode?PC.danger:PC.textSub,cursor:"pointer",fontWeight:600}}>
                   {moveMode?"지점 이동 취소":"🔁 지점 이동"}</button>
@@ -2162,6 +2305,7 @@ export default function App(){
           );
         })()}
       </div>
+      {hrBatch&&<HrBatchModal records={allHist} onClose={()=>setHrBatch(false)} onSaved={handleAllHistUpdate}/>}
       {classViewStu&&(
         <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.45)",zIndex:1000,display:"flex",alignItems:"flex-start",justifyContent:"center",paddingTop:60,overflowY:"auto"}}
           onClick={()=>setClassViewStu(null)}>
