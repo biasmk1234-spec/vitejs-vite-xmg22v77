@@ -247,7 +247,7 @@ function VoiceMemoView({text}:{text:string}){
   );
 }
 
-function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,voicePw,onClose,onSaved}:{studentName:string,source:"bias"|"external",academyCode:string,withLocation:boolean,halfEnabled?:boolean,voicePw?:string,onClose:()=>void,onSaved:(rec:any)=>void}){
+function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,voicePw,extra,onClose,onSaved}:{studentName:string,source:"bias"|"external"|"trial",academyCode:string,withLocation:boolean,halfEnabled?:boolean,voicePw?:string,extra?:Record<string,any>,onClose:()=>void,onSaved:(rec:any)=>void}){
   const [mtype,setMtype]=useState<MType>("full");
   const steps=swSteps(mtype);
   const nL=lapsOf(mtype);
@@ -399,7 +399,7 @@ function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,v
   const [locs,setLocs]=useState<string[]>([]);
   const [loc,setLoc]=useState("");
   const [saving,setSaving]=useState(false);
-  const fbOn=source==="bias"; // 측정하면서 피드백 적기 (BIAS만) → records.admin_comment(원장님 코멘트)로 저장
+  const fbOn=source!=="external"; // 측정하면서 피드백 적기 (BIAS·무료 측정) → records.admin_comment(원장님 코멘트)로 저장
   const [fb,setFb]=useState("");
 
   useEffect(()=>{
@@ -446,6 +446,7 @@ function MeasureModal({studentName,source,academyCode,withLocation,halfEnabled,v
       academy_code:academyCode,
     };
     if(withLocation&&loc)body.location=loc;
+    if(extra)Object.assign(body,extra); // 무료 측정: guest_id
     if(fbOn&&fb.trim()){body.admin_comment=fb.trim();body.comment_updated_at=new Date().toISOString();}
     setSaving(true);
     let voice:string|null=vText;
@@ -1323,7 +1324,7 @@ function HrBatchModal({records,onClose,onSaved}:{records:any[],onClose:()=>void,
                       <div style={{fontSize:12,color:PC.textSub,marginBottom:4}}>그래프 <b style={{color:PC.text}}>{fmtMS(it.dur!)}</b> · 평균 {it.avg} · 최대 {it.max}</div>
                       <select value={it.recId} disabled={reading||saving} onChange={e=>choose(it.key,e.target.value)} style={sel}>
                         <option value="">— 넣지 않음 —</option>
-                        {cands.map(c=>{const d=it.dur!-hrTotal(c);return <option key={c.id} value={c.id}>{c.student_name} · {fmtMS(hrTotal(c))} · {hhmm(c.created_at)} ({Math.round(d)>0?"+":""}{Math.round(d)}초)</option>;})}
+                        {cands.map(c=>{const d=it.dur!-hrTotal(c);return <option key={c.id} value={c.id}>{c.student_name}{c.source==="trial"?"(무료)":""} · {fmtMS(hrTotal(c))} · {hhmm(c.created_at)} ({Math.round(d)>0?"+":""}{Math.round(d)}초)</option>;})}
                       </select>
                       <div style={{display:"flex",gap:4,alignItems:"center",marginTop:4,flexWrap:"wrap"}}>
                         {!it.recId?badge(PC.borderLight,PC.danger,"맞는 기록 없음 — 직접 골라주세요")
@@ -1642,7 +1643,113 @@ function OwnerPwModal({mode,onSubmit,onClose}:{mode:"create"|"enter",onSubmit:(p
   );
 }
 
-export default function App(){
+// ── 무료 측정 기록 조회(공용 링크 ?find) ── 이름 + 전화번호 뒷자리 4자리 → 인스타 캡처용 기록지
+const IS_LOOKUP=typeof window!=="undefined"&&new URLSearchParams(window.location.search).has("find");
+const TRIAL_LINK=()=>`${window.location.origin}/?find`;
+const cumOf=(v:any)=>typeof v==="number"?v:Number(v?.cumulative||0);
+function TrialSheet({r}:{r:any}){
+  const t=Number(r.total_sec||r.total_time||0); const mt=typeOf(r); const pass=t<=passSecOf(mt);
+  const cums=(r.obstacle_laps||[]).map(cumOf).filter((v:number)=>v>0);
+  const laps=cums.map((v:number,i:number)=>r1(v-(i?cums[i-1]:0)));
+  const lapMax=Math.max(1,...laps);
+  const courses=INOUT_COURSES.map(c=>{const d=r.inout_times?.[c.id];const e=d&&typeof d==="object"?(Number(d.elapsed)||(d.out>d.in?r1(d.out-d.in):0)):0;return {...c,e};}).filter(c=>c.e>0);
+  const hr:HrData|null=r.hr&&Array.isArray(r.hr.bpm)?r.hr:null;
+  const ha=hr?hrAnalyze(hr,r):null;
+  const dateTxt=(r.record_date||"").replace(/-/g,".")||r.date||"";
+  const navy="#0f2044";
+  return(
+    <div style={{background:PC.white,borderRadius:18,overflow:"hidden",boxShadow:"0 6px 24px rgba(0,0,0,0.25)",textAlign:"left"}}>
+      <div style={{background:navy,color:PC.white,padding:"16px 18px 18px"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:12}}>
+          <LogoBox size={30} fs={15}/>
+          <div><div style={{fontSize:13,fontWeight:800,letterSpacing:0.2}}>BIAS 체력학원</div><div style={{fontSize:11,opacity:0.75}}>경찰 순환식 체력 측정 기록</div></div>
+        </div>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-end"}}>
+          <div><div style={{fontSize:20,fontWeight:800}}>{r.student_name}</div><div style={{fontSize:12,opacity:0.75,marginTop:2}}>{dateTxt}{mt==="half"?" · 하프(3바퀴)":""}</div></div>
+          <div style={{textAlign:"right"}}>
+            <div style={{fontSize:40,fontWeight:900,lineHeight:1,fontVariantNumeric:"tabular-nums"}}>{secToMMSS(t)}</div>
+            <div style={{marginTop:6,display:"inline-block",fontSize:12,fontWeight:800,padding:"3px 10px",borderRadius:20,background:pass?"#34a853":"#ea4335",color:PC.white}}>{pass?"합격권 PASS":"FAIL"}</div>
+          </div>
+        </div>
+        <div style={{fontSize:11,opacity:0.6,marginTop:8,textAlign:"right"}}>합격 기준 {secToMMSS(passSecOf(mt))} 이내</div>
+      </div>
+      <div style={{padding:"14px 18px 16px"}}>
+        {laps.length>0&&(<>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:6}}><b style={{fontSize:13,color:PC.text}}>🏃 장애물 달리기 {laps.length}바퀴</b><span style={{fontSize:13,fontWeight:700,color:PC.text}}>{secToMMSS(cums[cums.length-1])}</span></div>
+          <div style={{display:"grid",gridTemplateColumns:`repeat(${laps.length},1fr)`,gap:4,alignItems:"end",height:64,marginBottom:2}}>
+            {laps.map((v:number,i:number)=><div key={i} style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"flex-end",height:"100%"}}><span style={{fontSize:10,color:PC.textSub,marginBottom:2}}>{v}</span><div style={{width:"70%",height:`${Math.max(12,v/lapMax*44)}px`,background:PC.primary,borderRadius:"4px 4px 0 0",opacity:0.55+0.45*(v/lapMax)}}/></div>)}
+          </div>
+          <div style={{display:"grid",gridTemplateColumns:`repeat(${laps.length},1fr)`,gap:4,marginBottom:12}}>{laps.map((_:number,i:number)=><span key={i} style={{fontSize:10,color:PC.textLight,textAlign:"center"}}>{i+1}R</span>)}</div>
+        </>)}
+        {courses.length>0&&(
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:10}}>
+            {courses.map(c=><div key={c.id} style={{background:PC.bg,borderRadius:10,padding:"8px 10px"}}><div style={{fontSize:11,color:PC.textSub}}>{c.icon} {c.name}</div><div style={{fontSize:17,fontWeight:800,color:PC.text}}>{r1(c.e)}초</div></div>)}
+          </div>
+        )}
+        {Number(r.move_time)>0&&<div style={{fontSize:12,color:PC.textSub,marginBottom:10}}>코스 사이 이동 합계 <b style={{color:PC.text}}>{r1(Number(r.move_time))}초</b></div>}
+        {hr&&ha&&(
+          <div style={{marginBottom:10}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:2}}><b style={{fontSize:13,color:PC.text}}>❤️ 심박수</b><span style={{fontSize:12,color:PC.textSub}}>평균 <b style={{color:PC.text}}>{ha.avg??"-"}</b> · 최고 <b style={{color:PC.text}}>{ha.peak}</b> bpm</span></div>
+            <HrChart hr={hr} h={r}/>
+          </div>
+        )}
+        {r.admin_comment&&<div style={{background:"#fef7e0",borderRadius:10,padding:"9px 11px",fontSize:13,color:"#5f4100",lineHeight:1.5,marginBottom:10,whiteSpace:"pre-wrap"}}><b>원장님 한마디</b><br/>{r.admin_comment}</div>}
+        <div style={{fontSize:11,color:PC.textLight,textAlign:"center"}}>BIAS 체력학원 · 순환식 무료 측정</div>
+      </div>
+    </div>
+  );
+}
+function TrialLookup(){
+  const [name,setName]=useState(""); const [p4,setP4]=useState("");
+  const [busy,setBusy]=useState(false); const [err,setErr]=useState("");
+  const [recs,setRecs]=useState<any[]|null>(null); const [sel,setSel]=useState(0);
+  async function find(){
+    if(!name.trim()||!/^\d{4}$/.test(p4)){setErr("이름과 전화번호 뒷자리 4자리를 입력해 주세요.");return;}
+    setBusy(true);setErr("");
+    try{const r=await dbRpc("trial_lookup",{p_name:name.trim(),p_phone4:p4});const list=Array.isArray(r)?r:[];
+      if(!list.length){setErr("기록을 찾지 못했어요. 이름과 뒷자리를 다시 확인해 주세요.");setRecs(null);}else{setRecs(list);setSel(0);}}
+    catch{setErr("잠시 후 다시 시도해 주세요.");}
+    setBusy(false);
+  }
+  const inp:any={...inSt,fontSize:16};
+  return(
+    <div style={{fontFamily:"'Apple SD Gothic Neo',sans-serif",minHeight:"100vh",background:"#0f2044",padding:"1.5rem 1rem 2.5rem"}}>
+      <div style={{maxWidth:420,margin:"0 auto"}}>
+        {!recs?(
+          <>
+            <div style={{textAlign:"center",color:PC.white,margin:"2.5rem 0 1.5rem"}}>
+              <div style={{display:"flex",justifyContent:"center",marginBottom:12}}><LogoBox size={52} fs={26}/></div>
+              <div style={{fontSize:20,fontWeight:800}}>순환식 체력 측정 기록 조회</div>
+              <div style={{fontSize:13,opacity:0.7,marginTop:4}}>BIAS 체력학원 무료 측정</div>
+            </div>
+            <div style={{background:PC.white,borderRadius:14,padding:"1.25rem"}}>
+              <label style={{fontSize:13,color:PC.textSub}}>이름</label>
+              <input value={name} onChange={e=>setName(e.target.value)} placeholder="홍길동" style={{...inp,margin:"4px 0 12px"}}/>
+              <label style={{fontSize:13,color:PC.textSub}}>전화번호 뒷자리 4자리</label>
+              <input value={p4} inputMode="numeric" maxLength={4} onChange={e=>setP4(e.target.value.replace(/\D/g,"").slice(0,4))} onKeyDown={e=>{if(e.key==="Enter")find();}} placeholder="1234" style={{...inp,margin:"4px 0 14px",letterSpacing:4}}/>
+              {err&&<div style={{fontSize:13,color:PC.danger,marginBottom:10}}>{err}</div>}
+              <button onClick={find} disabled={busy} style={{width:"100%",padding:"13px",borderRadius:10,border:"none",background:PC.primary,color:PC.white,fontSize:15,fontWeight:700,cursor:"pointer"}}>{busy?"찾는 중…":"기록 보기"}</button>
+            </div>
+          </>
+        ):(
+          <>
+            {recs.length>1&&(
+              <div style={{display:"flex",gap:6,overflowX:"auto",marginBottom:10,paddingBottom:2}}>
+                {recs.map((r,i)=><button key={r.id} onClick={()=>setSel(i)} style={{flexShrink:0,padding:"6px 12px",borderRadius:20,border:"none",background:i===sel?PC.white:"rgba(255,255,255,0.15)",color:i===sel?"#0f2044":PC.white,fontSize:13,fontWeight:i===sel?700:500,cursor:"pointer"}}>{(r.record_date||"").slice(5).replace("-",".")} · {secToMMSS(Number(r.total_sec||r.total_time||0))}</button>)}
+              </div>
+            )}
+            <TrialSheet r={recs[sel]}/>
+            <div style={{textAlign:"center",color:PC.white,opacity:0.7,fontSize:12,margin:"12px 0"}}>화면을 캡처해서 인스타에 올려보세요 📸</div>
+            <button onClick={()=>{setRecs(null);setErr("");}} style={{display:"block",margin:"0 auto",padding:"8px 16px",borderRadius:20,border:"1px solid rgba(255,255,255,0.4)",background:"none",color:PC.white,fontSize:13,cursor:"pointer"}}>다른 이름으로 조회</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function App(){ return IS_LOOKUP?<TrialLookup/>:<MainApp/>; }
+function MainApp(){
   const [screen,setScreen]=useState("login");
   const [user,setUser]=useState<any>(null);
   const [loginName,setLoginName]=useState("");
@@ -1659,7 +1766,16 @@ export default function App(){
   const [allStudents,setAllStudents]=useState<any[]>([]);
   const [adminStu,setAdminStu]=useState("");
   const [adminSearch,setAdminSearch]=useState("");
-  const [adminTab,setAdminTab]=useState<"records"|"classes"|"external"|"academy">("records");
+  const [adminTab,setAdminTab]=useState<"records"|"classes"|"external"|"academy"|"trial">("records");
+  // 무료 측정(체험) 학생: 이름 + 뒷자리 4자리, 기록은 records(source='trial', guest_id)
+  const [trialGuests,setTrialGuests]=useState<any[]>([]);
+  const [trialHist,setTrialHist]=useState<any[]>([]);
+  const [trialLoaded,setTrialLoaded]=useState(false);
+  const [trialSel,setTrialSel]=useState("");
+  const [trialName,setTrialName]=useState(""); const [trialP4,setTrialP4]=useState("");
+  const [trialSearch,setTrialSearch]=useState("");
+  const [trialMeasure,setTrialMeasure]=useState<any>(null);
+  const [trialSaved,setTrialSaved]=useState<any>(null);
   const [extStudents,setExtStudents]=useState<any[]>([]);
   const [extHist,setExtHist]=useState<any[]>([]);
   const [extStu,setExtStu]=useState("");
@@ -1787,6 +1903,12 @@ export default function App(){
 
   // 새로고침: 화면은 그대로 두고 데이터만 다시 불러옴(로그인·선택한 학생 유지) — 홈 화면 앱엔 브라우저 새로고침이 없어서
   const [refreshing,setRefreshing]=useState(false);
+  async function loadTrial(){
+    try{
+      const [gs,rs]=await Promise.all([adm("admin_trial_guests",{}),dbGetAll("records","source=eq.trial&order=created_at.desc,id.asc")]);
+      setTrialGuests(Array.isArray(gs)?gs:[]); setTrialHist(Array.isArray(rs)?rs:[]); setTrialLoaded(true);
+    }catch(e:any){alert("무료 측정 불러오기 실패: "+(e?.message||e));}
+  }
   async function refreshData(){
     if(refreshing)return; setRefreshing(true);
     try{
@@ -1799,6 +1921,7 @@ export default function App(){
         if(Array.isArray(rows))setAllHist(rows);
         if(Array.isArray(stus))setAllStudents(stus);
         if(Array.isArray(cls))setClassRows(cls.map((c:any)=>({name:c.name,branch:brOf(c)})));
+        if(trialLoaded)await loadTrial();
         if(extLoaded){
           const [es,er,ac]=await Promise.all([
             dbGet("students","source=eq.external&order=created_at.desc"),
@@ -2013,19 +2136,20 @@ export default function App(){
           <div style={{display:"flex",gap:6}}>
             {refreshBtn}
             {ownerPw&&<button onClick={()=>doPause(ownerPw)} style={{fontSize:13,fontWeight:700,color:paused?PC.white:PC.textSub,background:paused?PC.danger:PC.white,border:`1px solid ${paused?PC.danger:PC.border}`,borderRadius:8,padding:"6px 10px",cursor:"pointer",whiteSpace:"nowrap"}}>{paused?"▶ 다시 열기":"⏸ 일시정지"}</button>}
-            <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);setOwnerPw("");}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer",whiteSpace:"nowrap"}}>로그아웃</button>
+            <button onClick={()=>{setScreen("login");setUser(null);setLoginName("");setLoginPw("");setMasterPw("");HR_PW="";setMoveMode(false);setMoveSel([]);setAdminBranch("전체");setPauseBypass(false);setOwnerPw("");setTrialLoaded(false);setTrialGuests([]);setTrialHist([]);setTrialSel("");setTrialSaved(null);}} style={{fontSize:13,color:PC.textSub,background:PC.white,border:`1px solid ${PC.border}`,borderRadius:8,padding:"6px 12px",cursor:"pointer",whiteSpace:"nowrap"}}>로그아웃</button>
           </div>
         </div>
       </div>
       {paused&&<div style={{background:PC.danger,color:PC.white,fontSize:13,fontWeight:600,padding:"8px 1.25rem",textAlign:"center"}}>⏸ 앱 일시정지 중 — 학생·다른 관리자에게는 오류 화면이 보여요. 다시 열려면 오른쪽 위 [▶ 다시 열기]</div>}
       {ownerModal&&<OwnerPwModal mode={ownerModal} onSubmit={submitOwner} onClose={()=>setOwnerModal(null)}/>}
       {/* 관리자 탭 */}
-      <div style={{display:"flex",gap:0,padding:"0 1.25rem",borderBottom:`1px solid ${PC.border}`,background:PC.white}}>
-        {(["records","classes","external","academy"] as const).map(t=>(
+      <div style={{display:"flex",gap:0,padding:"0 1.25rem",borderBottom:`1px solid ${PC.border}`,background:PC.white,overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
+        {(["records","classes","trial","external","academy"] as const).map(t=>(
           <button key={t} onClick={async()=>{
             setAdminTab(t);setMoveMode(false);setMoveSel([]);
             if(t==="classes"&&adminBranch==="전체")setAdminBranch("의정부");
             if(t==="external"||t==="academy"){setExtStu("");setExtSearch("");setExtLocFilter("");}
+            if(t==="trial"&&!trialLoaded)loadTrial();
             if((t==="external"||t==="academy")&&!extLoaded){
               const [stus,recs,acads]=await Promise.all([
                 dbGet("students","source=eq.external&order=created_at.desc"),
@@ -2038,14 +2162,14 @@ export default function App(){
               setExtLoaded(true);
             }
           }}
-            style={{padding:"10px 18px",border:"none",background:"none",fontSize:13,fontWeight:adminTab===t?700:400,color:adminTab===t?PC.primary:PC.textSub,borderBottom:adminTab===t?`2px solid ${PC.primary}`:"2px solid transparent",cursor:"pointer",marginBottom:-1}}>
-            {t==="records"?"📋 전체 기록":t==="classes"?"🏫 반 관리":t==="external"?"🌐 공개 회원":"🏢 학원 전용"}
+            style={{padding:"10px 14px",whiteSpace:"nowrap",flexShrink:0,border:"none",background:"none",fontSize:13,fontWeight:adminTab===t?700:400,color:adminTab===t?PC.primary:PC.textSub,borderBottom:adminTab===t?`2px solid ${PC.primary}`:"2px solid transparent",cursor:"pointer",marginBottom:-1}}>
+            {t==="records"?"📋 전체 기록":t==="classes"?"🏫 반 관리":t==="trial"?"🆓 무료 측정":t==="external"?"🌐 공개 회원":"🏢 학원 전용"}
           </button>
         ))}
       </div>
       <div style={{padding:"1.25rem"}}>
         {/* 통계 */}
-        {adminTab!=="external"&&adminTab!=="academy"&&(
+        {adminTab!=="external"&&adminTab!=="academy"&&adminTab!=="trial"&&(
           <div style={{display:"flex",gap:6,marginBottom:10}}>
             {((adminTab==="classes"?BRANCHES:["전체",...BRANCHES]) as ("전체"|Branch)[]).map(b=>{
               const n=allStudents.filter(s=>(s.status==="approved"||!s.status)&&(b==="전체"||brOf(s)===b)).length;
@@ -2058,7 +2182,7 @@ export default function App(){
             })}
           </div>
         )}
-        {adminTab!=="external"&&adminTab!=="academy"&&(
+        {adminTab!=="external"&&adminTab!=="academy"&&adminTab!=="trial"&&(
           <div style={{...card,display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
             <span style={{fontSize:13,color:PC.textSub}}>승인 <b style={{color:PC.text}}>{approvedStudents.length}명</b> · 기록 <b style={{color:PC.text}}>{branchHist.length}개</b></span>
             {pendingStudents.length>0&&<span style={{background:PC.danger,color:PC.white,borderRadius:20,padding:"3px 10px",fontSize:12,fontWeight:700}}>대기 {pendingStudents.length}명</span>}
@@ -2269,6 +2393,67 @@ export default function App(){
         )}
 
         {/* 승인된 회원 목록 */}
+        {adminTab==="trial"&&(()=>{
+          const copyLink=async()=>{
+            const msg=`[BIAS 체력학원] 순환식 무료 측정 기록이 나왔어요!\n아래 링크에서 이름과 전화번호 뒷자리 4자리로 조회하세요.\n${TRIAL_LINK()}`;
+            try{await navigator.clipboard.writeText(msg);alert("조회 링크 문자를 복사했어요. 문자에 붙여넣기 하세요.");}
+            catch{prompt("아래 내용을 복사하세요",msg);}
+          };
+          const startMeasure=async()=>{
+            const nm=trialName.trim();
+            if(!nm||!/^\d{4}$/.test(trialP4)){alert("이름과 전화번호 뒷자리 4자리를 입력하세요.");return;}
+            try{
+              const id=await adm("admin_trial_guest",{p_name:nm,p_phone4:trialP4});
+              const g={id,name:nm,phone4:trialP4};
+              setTrialGuests(p=>p.some(x=>x.id===id)?p:[{...g,created_at:new Date().toISOString()},...p]);
+              setTrialSel(id);setTrialMeasure(g);
+            }catch(e:any){alert("등록 실패: "+e.message);}
+          };
+          const cnt=(id:string)=>trialHist.filter(r=>r.guest_id===id).length;
+          const list=trialGuests.filter(g=>!trialSearch||g.name.includes(trialSearch)||g.phone4.includes(trialSearch));
+          const selG=trialGuests.find(g=>g.id===trialSel);
+          const small:any={...inSt,padding:"10px 12px"};
+          return(
+            <>
+              <div style={{...card,marginBottom:12}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                  <b style={{fontSize:14,color:PC.text}}>🆓 새로 측정</b>
+                  <button onClick={copyLink} style={{fontSize:12,padding:"5px 10px",borderRadius:20,border:`1px solid ${PC.border}`,background:PC.white,color:PC.primary,fontWeight:700,cursor:"pointer"}}>🔗 조회 링크 복사</button>
+                </div>
+                <div style={{display:"flex",gap:6}}>
+                  <input value={trialName} onChange={e=>setTrialName(e.target.value)} placeholder="이름" style={{...small,flex:3}}/>
+                  <input value={trialP4} inputMode="numeric" maxLength={4} onChange={e=>setTrialP4(e.target.value.replace(/\D/g,"").slice(0,4))} placeholder="뒷자리 4" style={{...small,flex:2,letterSpacing:2}}/>
+                </div>
+                <button onClick={startMeasure} style={{width:"100%",marginTop:8,padding:"12px",borderRadius:10,border:"none",background:PC.primary,color:PC.white,fontSize:14,fontWeight:700,cursor:"pointer"}}>⏱️ 측정하기</button>
+                <div style={{fontSize:12,color:PC.textSub,marginTop:6}}>가입 없이 바로 측정해요. 무료 측정 기록은 정식 학생 기록·합격률과 따로 관리돼요.</div>
+              </div>
+              {trialSaved&&(
+                <div style={{...card,border:`1.5px solid ${PC.success}`,background:PC.successLight,display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+                  <span style={{fontSize:13,color:"#137333"}}>✅ <b>{trialSaved.name}</b> 기록 저장됨 · 링크를 문자로 보내주세요</span>
+                  <button onClick={()=>{copyLink();setTrialSaved(null);}} style={{flexShrink:0,fontSize:12,padding:"6px 10px",borderRadius:8,border:"none",background:PC.success,color:PC.white,fontWeight:700,cursor:"pointer"}}>링크 복사</button>
+                </div>
+              )}
+              <div style={{position:"relative",marginBottom:8}}>
+                <span style={{position:"absolute",left:12,top:"50%",transform:"translateY(-50%)",fontSize:15,pointerEvents:"none"}}>🔍</span>
+                <input placeholder="이름·뒷자리로 검색..." value={trialSearch} onChange={e=>setTrialSearch(e.target.value)} style={{...inSt,paddingLeft:36}}/>
+              </div>
+              {!trialLoaded?<div style={{textAlign:"center",color:PC.textSub,padding:"1.5rem 0",fontSize:14}}>불러오는 중…</div>
+              :list.length===0?<div style={{textAlign:"center",color:PC.textSub,padding:"1.5rem 0",fontSize:14}}>{trialSearch?"검색 결과가 없어요.":"아직 무료 측정한 사람이 없어요."}</div>
+              :<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
+                {list.map(g=>{const on=g.id===trialSel;return(
+                  <button key={g.id} onClick={()=>setTrialSel(g.id)} style={{padding:"6px 12px",borderRadius:20,border:`1.5px solid ${on?PC.primary:PC.border}`,background:on?PC.primary:PC.white,color:on?PC.white:PC.text,fontSize:13,fontWeight:on?700:400,cursor:"pointer"}}>
+                    {g.name}<span style={{fontSize:11,marginLeft:4,opacity:0.75}}>{g.phone4}</span>{cnt(g.id)>0&&<span style={{fontSize:11,marginLeft:4,opacity:0.75}}>· {cnt(g.id)}회</span>}
+                  </button>);})}
+              </div>}
+              {selG&&(<>
+                <button onClick={()=>setTrialMeasure(selG)} style={{width:"100%",padding:"11px",borderRadius:10,border:`1.5px solid ${PC.primary}`,background:PC.white,color:PC.primary,fontSize:14,fontWeight:700,cursor:"pointer",marginBottom:10}}>⏱️ {selG.name}({selG.phone4}) 다시 측정하기</button>
+                {cnt(selG.id)===0?<div style={{textAlign:"center",color:PC.textSub,padding:"1rem 0",fontSize:13}}>아직 기록이 없어요.</div>
+                :<HistoryList records={trialHist.filter(r=>r.guest_id===selG.id)} onUpdate={u=>setTrialHist(p=>p.map(x=>x.id===u.id?u:x))} isAdmin={true}/>}
+              </>)}
+              {trialMeasure&&<MeasureModal studentName={trialMeasure.name} source="trial" academyCode="bias" withLocation={false} halfEnabled={HALF_ACADEMIES.includes("bias")} voicePw={masterPw} extra={{guest_id:trialMeasure.id}} onClose={()=>setTrialMeasure(null)} onSaved={rec=>{setTrialHist(p=>[rec,...p]);setTrialSaved(trialMeasure);setTrialSel(trialMeasure.id);}}/>}
+            </>
+          );
+        })()}
         {adminTab==="records"&&(()=>{
           const filteredStudents=approvedStudents.filter(s=>s.name.includes(adminSearch));
           const activeName=filteredStudents.find(s=>s.name===activeStu)?activeStu:(filteredStudents[0]?.name||"");
@@ -2351,7 +2536,7 @@ export default function App(){
           );
         })()}
       </div>
-      {hrBatch&&<HrBatchModal records={allHist} onClose={()=>setHrBatch(false)} onSaved={handleAllHistUpdate}/>}
+      {hrBatch&&<HrBatchModal records={[...allHist,...trialHist]} onClose={()=>setHrBatch(false)} onSaved={r=>{handleAllHistUpdate(r);setTrialHist(p=>p.map(x=>x.id===r.id?r:x));}}/>}
       {classViewStu&&(
         <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.45)",zIndex:1000,display:"flex",alignItems:"flex-start",justifyContent:"center",paddingTop:60,overflowY:"auto"}}
           onClick={()=>setClassViewStu(null)}>
